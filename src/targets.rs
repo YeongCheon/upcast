@@ -85,16 +85,24 @@ fn youtube_request(job: &Job) -> Result<Value> {
         privacy: job
             .privacy_youtube
             .clone()
-            .unwrap_or_else(|| job.privacy.clone()),
+            .or_else(|| job.privacy.clone())
+            .ok_or_else(|| {
+                CliError::usage(
+                    "YouTube 에 올리려면 --privacy (또는 --privacy-youtube) 가 필요합니다",
+                )
+            })?,
         synthetic: job.synthetic,
         ..Meta::default()
     };
     body::build_body(&meta).map_err(CliError::usage)
 }
 
-fn tiktok_privacy(job: &Job) -> Result<&'static str> {
-    let cli = job.privacy_tiktok.as_deref().unwrap_or(&job.privacy);
-    confirm::map_privacy(cli).ok_or_else(|| {
+/// 플래그로 정한 틱톡 공개 범위. 없으면 None (게시 직전에 사용자가 고른다).
+fn tiktok_privacy(job: &Job) -> Result<Option<&'static str>> {
+    let Some(cli) = job.privacy_tiktok.as_deref().or(job.privacy.as_deref()) else {
+        return Ok(None);
+    };
+    confirm::map_privacy(cli).map(Some).ok_or_else(|| {
         CliError::usage(format!(
             "틱톡은 공개 범위 {cli} 를 지원하지 않습니다. --privacy-tiktok (public|private|friends|followers) 로 지정하세요"
         ))
@@ -191,14 +199,19 @@ impl Target for YouTubeTarget {
     }
 
     fn publish(&self, job: &Job) -> Result<Map<String, Value>> {
-        let (yt, req, ch) = self
+        let (_, req, ch) = self
             .ready
             .as_ref()
             .ok_or_else(|| CliError::usage("사전 검사 없이 올릴 수 없습니다"))?;
+        // 사전 검사 뒤 틱톡 확인을 기다리는 동안 토큰이 만료될 수 있으니, 올리기 직전에 다시 받는다(필요하면 갱신)
+        let yt = YouTube::new(
+            self.http.clone(),
+            oauth::access_token(&self.http, &job.profile)?,
+        );
         // 댓글은 publish 에서 달지 않는다
         let mut result = ch.clone();
         result.extend(youtube_upload(
-            yt,
+            &yt,
             &job.video,
             req,
             job.thumbnail.as_deref(),
@@ -281,7 +294,8 @@ impl Target for TikTokTarget {
         let info = tt.creator_info()?;
         log(&format!(
             "틱톡 계정: {} (@{})",
-            info.nickname, info.username
+            confirm::sanitize(&info.nickname),
+            confirm::sanitize(&info.username)
         ));
 
         if let Some(expect) = &job.expect_tiktok
@@ -312,7 +326,7 @@ impl Target for TikTokTarget {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         let preset = Preset {
-            privacy: Some(tiktok_privacy(job)?.to_string()),
+            privacy: tiktok_privacy(job)?.map(String::from),
             caption: job.caption.clone(),
             aigc: job.synthetic,
             cover_ms: tiktok_cover_ms(job)?,
@@ -352,7 +366,7 @@ mod tests {
     fn job() -> Job {
         Job {
             profile: "p".into(),
-            privacy: "private".into(),
+            privacy: Some("private".into()),
             title: Some("제목".into()),
             caption: "설명".into(),
             ..Job::default()
@@ -414,7 +428,7 @@ mod tests {
     #[test]
     fn youtube_request_uses_caption_and_platform_privacy() {
         let mut j = job();
-        j.privacy = "public".into();
+        j.privacy = Some("public".into());
         j.privacy_youtube = Some("unlisted".into());
         let body = youtube_request(&j).unwrap();
         assert_eq!(body["snippet"]["description"], "설명");
@@ -422,17 +436,41 @@ mod tests {
     }
 
     #[test]
+    fn youtube_request_without_any_privacy_is_usage_error() {
+        let mut j = job();
+        j.privacy = None;
+        let err = youtube_request(&j).unwrap_err();
+        assert_eq!(err.code, 2);
+        assert!(err.msg.contains("--privacy"), "{}", err.msg);
+    }
+
+    #[test]
     fn tiktok_privacy_prefers_platform_value_and_rejects_unlisted() {
         let mut j = job();
-        j.privacy = "public".into();
+        j.privacy = Some("public".into());
         j.privacy_tiktok = Some("friends".into());
-        assert_eq!(tiktok_privacy(&j).unwrap(), "MUTUAL_FOLLOW_FRIENDS");
+        assert_eq!(tiktok_privacy(&j).unwrap(), Some("MUTUAL_FOLLOW_FRIENDS"));
         j.privacy_tiktok = None;
-        assert_eq!(tiktok_privacy(&j).unwrap(), "PUBLIC_TO_EVERYONE");
-        j.privacy = "unlisted".into();
+        assert_eq!(tiktok_privacy(&j).unwrap(), Some("PUBLIC_TO_EVERYONE"));
+        j.privacy = Some("unlisted".into());
         let err = tiktok_privacy(&j).unwrap_err();
         assert_eq!(err.code, 2);
         assert!(err.msg.contains("--privacy-tiktok"));
+    }
+
+    #[test]
+    fn tiktok_privacy_is_none_without_flags() {
+        let mut j = job();
+        j.privacy = None;
+        assert_eq!(tiktok_privacy(&j).unwrap(), None);
+    }
+
+    #[test]
+    fn dry_run_tiktok_only_without_privacy_has_null_level() {
+        let mut j = job();
+        j.privacy = None;
+        let v = dry_run(&j, &[Platform::Tiktok]).unwrap();
+        assert!(v["targets"]["tiktok"]["privacy_level"].is_null());
     }
 
     #[test]

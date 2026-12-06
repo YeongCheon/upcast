@@ -17,6 +17,8 @@ const MIB: u64 = 1024 * 1024;
 const SINGLE_MAX: u64 = 64 * MIB;
 /// 큰 파일의 청크 크기. 마지막 청크가 나머지를 흡수한다 (문서: 마지막 청크는 최대 128MB).
 const CHUNK: u64 = 10 * MIB;
+/// `user.info.basic` 스코프만으로 받을 수 있는 필드. username 은 user.info.profile 이 필요해서 뺐다.
+const USER_INFO_FIELDS: &str = "open_id,display_name";
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
 
 /// `TikTok::wait_status` 의 결과.
@@ -182,16 +184,16 @@ impl TikTok {
         )
     }
 
-    /// 로그인한 계정의 open_id·username·display_name.
+    /// 로그인한 계정의 open_id·display_name. (username 은 creator_info 에서 얻는다)
     pub fn user_info(&self) -> Result<Map<String, Value>> {
         let v = read_json(
             self.auth(self.http.get(format!("{API}/user/info/")))
-                .query(&[("fields", "open_id,username,display_name")])
+                .query(&[("fields", USER_INFO_FIELDS)])
                 .send()?,
         )?;
         let u = &v["data"]["user"];
         let mut m = Map::new();
-        for k in ["open_id", "username", "display_name"] {
+        for k in ["open_id", "display_name"] {
             m.insert(k.into(), u.get(k).cloned().unwrap_or(Value::Null));
         }
         Ok(m)
@@ -380,6 +382,13 @@ mod tests {
         with_cover.cover_ms = Some(1500);
         let b = init_body(&with_cover, 3_000_000);
         assert_eq!(b["post_info"]["video_cover_timestamp_ms"], 1500);
+    }
+
+    #[test]
+    fn user_info_requests_only_basic_scope_fields() {
+        // username 은 user.info.profile 스코프가 필요한데 요청하지 않는다
+        assert_eq!(USER_INFO_FIELDS, "open_id,display_name");
+        assert!(!USER_INFO_FIELDS.contains("username"));
     }
 
     #[test]

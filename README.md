@@ -64,7 +64,7 @@ upcast set-privacy VIDEO_ID public --profile mychannel
 upcast comment VIDEO_ID "First comment" --profile mychannel
 ```
 
-- One profile per channel. Tokens are stored in `~/.config/upcast/tokens/<profile>.json` (folder 700, file 600); `UPCAST_CONFIG_DIR` moves the folder.
+- One profile per channel. Tokens are stored in `~/.config/upcast/tokens/<platform>/<profile>.json` (folder 700, file 600; a legacy `tokens/<profile>.json` from earlier versions is still read and migrated); `UPCAST_CONFIG_DIR` moves the folder.
 - `upcast auth` opens your default browser. With `UPCAST_NO_BROWSER=1` it only prints the sign-in URL (on stderr).
 - `--synthetic` marks the video as altered or synthetic content (`containsSyntheticMedia`).
 - `--publish-at` uploads as private and lets YouTube publish at that time (requires `--privacy private`).
@@ -78,9 +78,9 @@ upcast comment VIDEO_ID "First comment" --profile mychannel
 
 `upcast publish` uploads one video to every platform in `--to`, YouTube first, then TikTok.
 
-- `--privacy` is required (`--privacy-youtube` / `--privacy-tiktok` override it per platform; TikTok has no `unlisted`, so pass `--privacy-tiktok` when you use it). `--caption` / `--caption-file` is the YouTube description and the TikTok caption.
+- `--privacy` is required when YouTube is a target (`--privacy-youtube` / `--privacy-tiktok` override it per platform; TikTok has no `unlisted`, so pass `--privacy-tiktok` when you use it). For `--to tiktok` it is optional. `--caption` / `--caption-file` is the YouTube description and the TikTok caption.
 - **Preflight first.** Every target is checked before anything is uploaded: input, sign-in, `--expect-channel` / `--expect-tiktok`, TikTok's allowed privacy levels and maximum duration. If any check fails, nothing is uploaded.
-- **TikTok needs a terminal confirmation for every post** (TikTok's Content Posting rules). Upcast shows the account, the caption and the privacy level, asks about comments, duets, stitches and commercial-content disclosure, and posts only after you answer `y`. Answering `n` (or closing stdin) skips TikTok and still publishes the other targets. Without a terminal, `publish` refuses TikTok; for unattended runs use `--to youtube`.
+- **TikTok needs a terminal confirmation for every post** (TikTok's Content Posting rules). Upcast shows the account and the caption, makes you pick the privacy level from the options TikTok allows for your account (there is no default; a value from `--privacy` / `--privacy-tiktok` is only shown as a hint), asks about comments, duets, stitches and commercial-content disclosure (none / your own brand / branded content / both, and shows the resulting TikTok label), and posts only after you answer `y`. Answering `n` (or closing stdin) skips TikTok and still publishes the other targets. Without a terminal, `publish` refuses TikTok; for unattended runs use `--to youtube`. Note that `publish` without `--to` includes TikTok as soon as you have logged in to TikTok, so cron jobs and other unattended scripts should always pass `--to youtube`.
 - **TikTok posts are private until the app passes TikTok's audit.** Until then TikTok only allows `--privacy-tiktok private` (`SELF_ONLY`).
 - Upload failures on one platform do not stop the others. The JSON on stdout has one entry per platform under `results`, each with `ok` and either the details, an `error` and `exit_code`, or `"skipped": "declined"`.
 - `--synthetic` also sets TikTok's AI-generated content label. `--cover-time` picks the TikTok cover frame (seconds).

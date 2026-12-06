@@ -3,7 +3,7 @@
 use crate::tiktok::{CreatorInfo, PostSettings};
 use std::io::{BufRead, Write};
 
-/// 명령줄에서 이미 정해진 값. `privacy` 가 있으면 공개 범위는 묻지 않고 보여 주기만 한다.
+/// 명령줄에서 이미 정해진 값. `privacy` 는 힌트로만 보여 주고, 공개 범위는 항상 사용자가 직접 고른다.
 pub struct Preset {
     /// 틱톡 값, 예 "SELF_ONLY"
     pub privacy: Option<String>,
@@ -39,6 +39,29 @@ pub fn check_preset(info: &CreatorInfo, p: &Preset) -> Result<(), String> {
         )),
         _ => Ok(()),
     }
+}
+
+/// 틱톡 `privacy_level` 의 한국어 이름. 모르는 값은 그대로 둔다.
+fn privacy_label(opt: &str) -> String {
+    let ko = match opt {
+        "PUBLIC_TO_EVERYONE" => "전체 공개",
+        "MUTUAL_FOLLOW_FRIENDS" => "서로 팔로우",
+        "FOLLOWER_OF_CREATOR" => "팔로워",
+        "SELF_ONLY" => "나만 보기",
+        _ => return opt.to_string(),
+    };
+    format!("{ko} ({opt})")
+}
+
+/// 미리보기에 찍을 외부 문자열에서 제어 문자(ANSI ESC 포함)를 없앤다. 줄바꿈·탭은 공백으로 바꾼다.
+pub fn sanitize(s: &str) -> String {
+    s.chars()
+        .filter_map(|c| match c {
+            '\n' | '\r' | '\t' => Some(' '),
+            c if c.is_control() => None,
+            c => Some(c),
+        })
+        .collect()
 }
 
 /// 한 줄을 읽어 앞뒤 공백을 뗀다. EOF 면 None.
@@ -110,29 +133,29 @@ pub fn ask(
     input: &mut dyn BufRead,
     out: &mut dyn Write,
 ) -> std::io::Result<Answer> {
-    // 1. 계정·영상·캡션
-    writeln!(out, "틱톡 계정: {} (@{})", info.nickname, info.username)?;
+    // 1. 계정·영상·캡션 (미리보기만 정리하고, 게시할 캡션은 그대로)
+    writeln!(
+        out,
+        "틱톡 계정: {} (@{})",
+        sanitize(&info.nickname),
+        sanitize(&info.username)
+    )?;
     writeln!(out, "영상: {}", p.video_label)?;
-    let preview: String = p.caption.chars().take(100).collect();
+    let preview: String = sanitize(&p.caption).chars().take(100).collect();
     writeln!(out, "캡션: {preview}")?;
 
-    // 2. 공개 범위
-    let privacy = match &p.privacy {
-        Some(x) => {
-            writeln!(out, "공개 범위: {x}")?;
-            x.clone()
-        }
-        None => {
-            writeln!(out, "공개 범위를 고르세요:")?;
-            for (i, opt) in info.privacy_options.iter().enumerate() {
-                writeln!(out, "  {}) {opt}", i + 1)?;
-            }
-            let Some(n) = ask_choice(input, out, "번호: ", info.privacy_options.len())? else {
-                return Ok(Answer::Declined);
-            };
-            info.privacy_options[n - 1].clone()
-        }
+    // 2. 공개 범위: 기본값 없이 항상 직접 고른다. 플래그 값은 힌트로만 보여 준다.
+    writeln!(out, "공개 범위를 고르세요:")?;
+    for (i, opt) in info.privacy_options.iter().enumerate() {
+        writeln!(out, "  {}) {}", i + 1, privacy_label(opt))?;
+    }
+    if let Some(x) = &p.privacy {
+        writeln!(out, "플래그로 지정한 값: {}", privacy_label(x))?;
+    }
+    let Some(n) = ask_choice(input, out, "번호: ", info.privacy_options.len())? else {
+        return Ok(Answer::Declined);
     };
+    let privacy = info.privacy_options[n - 1].clone();
 
     // 3. 상호작용
     let Some(allow_comment) = ask_interaction(input, out, "댓글", info.comment_disabled)? else {
@@ -151,10 +174,11 @@ pub fn ask(
         writeln!(out, "  1) 없음")?;
         writeln!(out, "  2) 내 브랜드 홍보")?;
         writeln!(out, "  3) 브랜디드 콘텐츠(타인 협찬)")?;
-        let Some(n) = ask_choice(input, out, "번호: ", 3)? else {
+        writeln!(out, "  4) 둘 다")?;
+        let Some(n) = ask_choice(input, out, "번호: ", 4)? else {
             return Ok(Answer::Declined);
         };
-        if n == 3 && privacy == "SELF_ONLY" {
+        if n >= 3 && privacy == "SELF_ONLY" {
             writeln!(
                 out,
                 "브랜디드 콘텐츠는 '나만 보기'로 올릴 수 없습니다(틱톡 규칙). 다른 항목을 고르세요."
@@ -163,8 +187,19 @@ pub fn ask(
         }
         break n;
     };
-    let brand_organic = commercial == 2;
-    let brand_content = commercial == 3;
+    let brand_organic = commercial == 2 || commercial == 4;
+    let brand_content = commercial >= 3;
+    if brand_content {
+        writeln!(
+            out,
+            "게시물에 '유료 파트너십(Paid partnership)' 라벨이 붙습니다."
+        )?;
+    } else if brand_organic {
+        writeln!(
+            out,
+            "게시물에 '프로모션 콘텐츠(Promotional content)' 라벨이 붙습니다."
+        )?;
+    }
 
     // 5. 음악 사용 동의 안내
     writeln!(
@@ -258,6 +293,25 @@ mod tests {
         assert!(!s.brand_organic && !s.brand_content);
         assert_eq!(s.caption, "안녕");
         assert!(out.contains("1~2 중에서 골라 주세요."));
+        assert!(!out.contains("플래그로 지정한 값"));
+    }
+
+    #[test]
+    fn privacy_options_have_korean_labels() {
+        let i = info(&[
+            "PUBLIC_TO_EVERYONE",
+            "MUTUAL_FOLLOW_FRIENDS",
+            "FOLLOWER_OF_CREATOR",
+            "SELF_ONLY",
+        ]);
+        let (_, out) = run(&i, &preset(None), "4\ny\ny\ny\n1\ny\n");
+        assert!(out.contains("1) 전체 공개 (PUBLIC_TO_EVERYONE)"), "{out}");
+        assert!(
+            out.contains("2) 서로 팔로우 (MUTUAL_FOLLOW_FRIENDS)"),
+            "{out}"
+        );
+        assert!(out.contains("3) 팔로워 (FOLLOWER_OF_CREATOR)"), "{out}");
+        assert!(out.contains("4) 나만 보기 (SELF_ONLY)"), "{out}");
     }
 
     #[test]
@@ -273,23 +327,34 @@ mod tests {
     }
 
     #[test]
-    fn preset_privacy_is_shown_not_asked() {
+    fn preset_privacy_is_hint_but_still_asked() {
         let i = info(&["SELF_ONLY", "PUBLIC_TO_EVERYONE"]);
-        // 공개 범위 입력 줄이 없다: y y y 1 y
-        let (ans, out) = run(&i, &preset(Some("PUBLIC_TO_EVERYONE")), "y\ny\ny\n1\ny\n");
+        // 플래그가 SELF_ONLY 여도 사용자가 2번을 고르면 그 값이 쓰인다
+        let (ans, out) = run(&i, &preset(Some("SELF_ONLY")), "2\ny\ny\ny\n1\ny\n");
         let Answer::Post(s) = ans else {
             panic!("Post 여야 함")
         };
         assert_eq!(s.privacy, "PUBLIC_TO_EVERYONE");
-        assert!(out.contains("공개 범위: PUBLIC_TO_EVERYONE"));
+        assert!(
+            out.contains("플래그로 지정한 값: 나만 보기 (SELF_ONLY)"),
+            "{out}"
+        );
+        assert!(out.contains("공개 범위를 고르세요"), "{out}");
+    }
+
+    #[test]
+    fn preset_privacy_without_answer_declines() {
+        let i = info(&["SELF_ONLY"]);
+        let (ans, _) = run(&i, &preset(Some("SELF_ONLY")), "");
+        assert!(matches!(ans, Answer::Declined));
     }
 
     #[test]
     fn disabled_interactions_not_asked() {
         let mut i = info(&["SELF_ONLY"]);
         i.comment_disabled = true;
-        // 댓글 줄 없음: 듀엣 y, 스티치 y, 광고 1, 확인 y
-        let (ans, out) = run(&i, &preset(Some("SELF_ONLY")), "y\ny\n1\ny\n");
+        // 공개 범위 1, 댓글 줄 없음: 듀엣 y, 스티치 y, 광고 1, 확인 y
+        let (ans, out) = run(&i, &preset(Some("SELF_ONLY")), "1\ny\ny\n1\ny\n");
         let Answer::Post(s) = ans else {
             panic!("Post 여야 함")
         };
@@ -310,6 +375,17 @@ mod tests {
     }
 
     #[test]
+    fn both_with_private_reasks() {
+        let i = info(&["SELF_ONLY"]);
+        let (ans, out) = run(&i, &preset(None), "1\ny\ny\ny\n4\n2\ny\n");
+        let Answer::Post(s) = ans else {
+            panic!("Post 여야 함")
+        };
+        assert!(out.contains("'나만 보기'로 올릴 수 없습니다"), "{out}");
+        assert!(s.brand_organic && !s.brand_content);
+    }
+
+    #[test]
     fn branded_with_public_is_accepted_and_mentions_policy() {
         let i = info(&["SELF_ONLY", "PUBLIC_TO_EVERYONE"]);
         let (ans, out) = run(&i, &preset(None), "2\ny\ny\ny\n3\ny\n");
@@ -318,19 +394,52 @@ mod tests {
         };
         assert!(s.brand_content && !s.brand_organic);
         assert!(out.contains("브랜디드 콘텐츠 정책"));
+        assert!(
+            out.contains("'유료 파트너십(Paid partnership)' 라벨"),
+            "{out}"
+        );
+        assert!(
+            !out.contains("프로모션 콘텐츠(Promotional content)"),
+            "{out}"
+        );
     }
 
     #[test]
-    fn non_branded_does_not_mention_branded_policy() {
+    fn both_sets_both_flags_and_paid_partnership_label() {
+        let i = info(&["SELF_ONLY", "PUBLIC_TO_EVERYONE"]);
+        let (ans, out) = run(&i, &preset(None), "2\ny\ny\ny\n4\ny\n");
+        let Answer::Post(s) = ans else {
+            panic!("Post 여야 함")
+        };
+        assert!(s.brand_organic && s.brand_content);
+        assert!(out.contains("게시물에 '유료 파트너십(Paid partnership)' 라벨이 붙습니다"));
+        assert!(out.contains("브랜디드 콘텐츠 정책"));
+    }
+
+    #[test]
+    fn own_brand_shows_promotional_label() {
         let i = info(&["SELF_ONLY"]);
-        let (_, out) = run(&i, &preset(Some("SELF_ONLY")), "y\ny\ny\n1\ny\n");
+        let (ans, out) = run(&i, &preset(None), "1\ny\ny\ny\n2\ny\n");
+        let Answer::Post(s) = ans else {
+            panic!("Post 여야 함")
+        };
+        assert!(s.brand_organic && !s.brand_content);
+        assert!(out.contains("게시물에 '프로모션 콘텐츠(Promotional content)' 라벨이 붙습니다"));
+        assert!(!out.contains("브랜디드 콘텐츠 정책"));
+    }
+
+    #[test]
+    fn no_commercial_shows_no_label() {
+        let i = info(&["SELF_ONLY"]);
+        let (_, out) = run(&i, &preset(None), "1\ny\ny\ny\n1\ny\n");
+        assert!(!out.contains("라벨이 붙습니다"));
         assert!(!out.contains("브랜디드 콘텐츠 정책"));
     }
 
     #[test]
     fn invalid_yes_no_reasks() {
         let i = info(&["SELF_ONLY"]);
-        let (ans, out) = run(&i, &preset(Some("SELF_ONLY")), "maybe\ny\ny\ny\n1\ny\n");
+        let (ans, out) = run(&i, &preset(None), "1\nmaybe\ny\ny\ny\n1\ny\n");
         assert!(matches!(ans, Answer::Post(_)));
         assert!(out.contains("y 또는 n 으로 답해 주세요."));
     }
@@ -341,23 +450,23 @@ mod tests {
         let (ans, _) = run(&i, &preset(None), "");
         assert!(matches!(ans, Answer::Declined));
         // 중간에 끊겨도 취소
-        let (ans, _) = run(&i, &preset(Some("SELF_ONLY")), "y\ny\n");
+        let (ans, _) = run(&i, &preset(None), "1\ny\ny\n");
         assert!(matches!(ans, Answer::Declined));
     }
 
     #[test]
     fn n_declines() {
         let i = info(&["SELF_ONLY"]);
-        let (ans, _) = run(&i, &preset(Some("SELF_ONLY")), "y\ny\ny\n1\nn\n");
+        let (ans, _) = run(&i, &preset(None), "1\ny\ny\ny\n1\nn\n");
         assert!(matches!(ans, Answer::Declined));
-        let (ans, _) = run(&i, &preset(Some("SELF_ONLY")), "y\ny\ny\n1\n\n");
+        let (ans, _) = run(&i, &preset(None), "1\ny\ny\ny\n1\n\n");
         assert!(matches!(ans, Answer::Declined));
     }
 
     #[test]
     fn output_has_music_consent_and_account() {
         let i = info(&["SELF_ONLY"]);
-        let (_, out) = run(&i, &preset(Some("SELF_ONLY")), "y\ny\ny\n1\ny\n");
+        let (_, out) = run(&i, &preset(None), "1\ny\ny\ny\n1\ny\n");
         assert!(out.contains("Music Usage Confirmation"));
         assert!(out.contains("@user"));
         assert!(out.contains("clip.mp4 (42초)"));
@@ -366,15 +475,37 @@ mod tests {
     #[test]
     fn caption_preview_is_first_100_chars_not_bytes() {
         let i = info(&["SELF_ONLY"]);
-        let mut p = preset(Some("SELF_ONLY"));
+        let mut p = preset(None);
         p.caption = "가".repeat(150);
-        let (ans, out) = run(&i, &p, "y\ny\ny\n1\ny\n");
+        let (ans, out) = run(&i, &p, "1\ny\ny\ny\n1\ny\n");
         assert!(out.contains(&format!("캡션: {}\n", "가".repeat(100))));
         assert!(!out.contains(&"가".repeat(101)));
         let Answer::Post(s) = ans else {
             panic!("Post 여야 함")
         };
         assert_eq!(s.caption.chars().count(), 150);
+    }
+
+    #[test]
+    fn preview_strips_control_characters_but_posted_caption_is_unchanged() {
+        let mut i = info(&["SELF_ONLY"]);
+        i.nickname = "닉\x1b[31m네임\n두줄".into();
+        i.username = "us\rer\x07".into();
+        let mut p = preset(None);
+        p.caption = "첫줄\n둘째줄\x1b[2Jend\t탭".into();
+        let (ans, out) = run(&i, &p, "1\ny\ny\ny\n1\ny\n");
+        assert!(!out.contains('\x1b'), "{out:?}");
+        assert!(!out.contains('\x07'), "{out:?}");
+        assert!(!out.contains('\r'), "{out:?}");
+        assert!(
+            out.contains("틱톡 계정: 닉[31m네임 두줄 (@us er)\n"),
+            "{out:?}"
+        );
+        assert!(out.contains("캡션: 첫줄 둘째줄[2Jend 탭\n"), "{out:?}");
+        let Answer::Post(s) = ans else {
+            panic!("Post 여야 함")
+        };
+        assert_eq!(s.caption, "첫줄\n둘째줄\x1b[2Jend\t탭");
     }
 
     #[test]

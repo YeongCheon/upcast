@@ -192,9 +192,9 @@ struct PublishArgs {
     caption: Option<String>,
     #[arg(long)]
     caption_file: Option<PathBuf>,
-    /// 모든 플랫폼의 기본 공개 범위 (틱톡은 unlisted 가 없어 --privacy-tiktok 필요)
+    /// 모든 플랫폼의 기본 공개 범위 (YouTube 에 올리면 필수. 틱톡은 unlisted 가 없어 --privacy-tiktok 필요)
     #[arg(long, value_enum)]
-    privacy: Privacy,
+    privacy: Option<Privacy>,
     #[arg(long, value_enum)]
     privacy_youtube: Option<Privacy>,
     #[arg(long, value_enum)]
@@ -237,7 +237,7 @@ fn signed_in(profile: &str) -> Result<YouTube> {
     Ok(YouTube::new(http, token))
 }
 
-/// 로그인된 틱톡 계정. username 은 `user.info.basic` 만으로는 비어 있어서 creator_info 에서 가져온다.
+/// 로그인된 틱톡 계정. username 은 user.info.profile 스코프가 필요해서 creator_info(video.publish)에서 가져온다.
 fn tiktok_identity(profile: &str, tt: &TikTok) -> Result<Value> {
     let mut info = tt.user_info()?;
     let creator = tt.creator_info()?;
@@ -351,6 +351,17 @@ fn upload(a: &UploadArgs) -> Result<Value> {
     Ok(Value::Object(result))
 }
 
+/// YouTube 에 올릴 때는 공개 범위가 있어야 한다 (`--privacy` 또는 `--privacy-youtube`). 네트워크를 쓰기 전에 확인한다.
+fn require_youtube_privacy(a: &PublishArgs, platforms: &[Platform]) -> Result<()> {
+    if platforms.contains(&Platform::Youtube) && a.privacy.is_none() && a.privacy_youtube.is_none()
+    {
+        return Err(CliError::usage(
+            "YouTube 에 올리려면 --privacy (또는 --privacy-youtube) 가 필요합니다",
+        ));
+    }
+    Ok(())
+}
+
 fn publish(a: &PublishArgs) -> Result<(Value, i32)> {
     let video = config::expand_home(&a.video);
     if !video.is_file() {
@@ -377,6 +388,7 @@ fn publish(a: &PublishArgs) -> Result<(Value, i32)> {
             logged_in
         }
     };
+    require_youtube_privacy(a, &platforms)?;
     if !platforms.contains(&Platform::Youtube) {
         for (given, flag) in [
             (a.title.is_some(), "--title"),
@@ -409,7 +421,7 @@ fn publish(a: &PublishArgs) -> Result<(Value, i32)> {
         video,
         title: a.title.clone(),
         caption,
-        privacy: a.privacy.as_str().into(),
+        privacy: a.privacy.map(|p| p.as_str().into()),
         privacy_youtube: a.privacy_youtube.map(|p| p.as_str().into()),
         privacy_tiktok: a.privacy_tiktok.map(|p| p.as_str().into()),
         tags: body::parse_tags(a.tags.as_deref()),
@@ -524,21 +536,34 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
 
+    fn parse_publish(extra: &[&str]) -> std::result::Result<PublishArgs, String> {
+        let mut args = vec!["upcast", "publish", "a.mp4", "--profile", "p"];
+        args.extend_from_slice(extra);
+        match Cli::try_parse_from(args).map_err(|e| e.to_string())?.cmd {
+            Cmd::Publish(a) => Ok(*a),
+            _ => panic!("Publish 여야 함"),
+        }
+    }
+
     #[test]
-    fn publish_requires_privacy() {
-        assert!(Cli::try_parse_from(["upcast", "publish", "a.mp4", "--profile", "p"]).is_err());
-        assert!(
-            Cli::try_parse_from([
-                "upcast",
-                "publish",
-                "a.mp4",
-                "--profile",
-                "p",
-                "--privacy",
-                "private"
-            ])
-            .is_ok()
-        );
+    fn publish_privacy_is_optional_at_parse_time() {
+        assert!(parse_publish(&["--to", "tiktok"]).is_ok());
+        assert!(parse_publish(&["--privacy", "private"]).is_ok());
+    }
+
+    #[test]
+    fn publish_requires_privacy_for_youtube_only() {
+        let a = parse_publish(&["--to", "youtube"]).unwrap();
+        let e = require_youtube_privacy(&a, &[Platform::Youtube]).unwrap_err();
+        assert_eq!(e.code, 2);
+        assert!(e.msg.contains("--privacy"), "{}", e.msg);
+        assert!(require_youtube_privacy(&a, &[Platform::Youtube, Platform::Tiktok]).is_err());
+        assert!(require_youtube_privacy(&a, &[Platform::Tiktok]).is_ok());
+
+        let a = parse_publish(&["--privacy", "private"]).unwrap();
+        assert!(require_youtube_privacy(&a, &[Platform::Youtube]).is_ok());
+        let a = parse_publish(&["--privacy-youtube", "unlisted"]).unwrap();
+        assert!(require_youtube_privacy(&a, &[Platform::Youtube]).is_ok());
     }
 
     #[test]

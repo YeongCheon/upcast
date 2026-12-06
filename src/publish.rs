@@ -13,8 +13,8 @@ pub struct Job {
     pub title: Option<String>,
     /// YouTube 설명이자 틱톡 캡션
     pub caption: String,
-    /// public | unlisted | private
-    pub privacy: String,
+    /// public | unlisted | private. 틱톡만 올릴 때는 없어도 된다(틱톡은 게시 직전에 직접 고른다)
+    pub privacy: Option<String>,
     pub privacy_youtube: Option<String>,
     /// public | private | friends | followers
     pub privacy_tiktok: Option<String>,
