@@ -118,7 +118,7 @@ cargo clippy --all-targets
 | `src/youtube.rs` | YouTube API calls, resumable upload (8 MiB chunks, retries on 5xx/network errors) |
 | `src/tiktok.rs` | TikTok Content Posting API: creator info, chunked upload, status polling |
 | `src/confirm.rs` | Interactive TikTok pre-post confirmation |
-| `src/lang.rs` | Language of TikTok prompts (English, or Korean with `UPCAST_LANG=ko`) |
+| `src/lang.rs` | Language of TikTok prompts and upload progress (English, or Korean with `UPCAST_LANG=ko`) |
 | `src/relay.rs` | TikTok sign-in through the OAuth relay, token refresh |
 | `src/publish.rs` | `publish` flow: preflight all targets, publish in order, aggregate results and exit code |
 | `src/targets.rs` | YouTube and TikTok targets for `publish`, shared YouTube upload |

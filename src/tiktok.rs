@@ -1,5 +1,6 @@
 //! TikTok Content Posting API (Direct Post) 호출. 필요한 엔드포인트만 직접 부른다.
 use crate::error::{CliError, Result};
+use crate::lang::Lang;
 use crate::log;
 use crate::retry::{backoff, retryable};
 use reqwest::StatusCode;
@@ -231,7 +232,7 @@ impl TikTok {
             file.seek(SeekFrom::Start(start))?;
             file.read_exact(&mut buf)?;
             self.put_chunk(upload_url, &buf, start, end, total)?;
-            log(&format!("업로드 {}%", (end + 1) * 100 / total));
+            log(&Lang::detect().progress((end + 1) * 100 / total));
         }
         Ok(publish_id)
     }

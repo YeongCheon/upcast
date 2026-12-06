@@ -1,6 +1,7 @@
 //! YouTube Data API v3 호출. 필요한 엔드포인트만 직접 부른다.
 use crate::body::video_urls;
 use crate::error::{CliError, Result};
+use crate::lang::Lang;
 use crate::log;
 use crate::retry::{backoff, retryable};
 use reqwest::StatusCode;
@@ -226,7 +227,7 @@ impl YouTube {
                     offset = next_offset(r.headers().get("range").and_then(|v| v.to_str().ok()));
                 }
                 Ok(r) if r.status().is_success() => {
-                    log("업로드 100%");
+                    log(&Lang::detect().progress(100));
                     return read_json(r);
                 }
                 Ok(r) if retryable(r.status()) => {
@@ -246,7 +247,7 @@ impl YouTube {
             }
             let tenth = offset * 10 / total.max(1);
             if last_tenth != Some(tenth) {
-                log(&format!("업로드 {}%", offset * 100 / total.max(1)));
+                log(&Lang::detect().progress(offset * 100 / total.max(1)));
                 last_tenth = Some(tenth);
             }
         }

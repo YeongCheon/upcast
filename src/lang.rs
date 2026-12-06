@@ -22,6 +22,14 @@ impl Lang {
         }
     }
 
+    /// 업로드 진행률 한 줄. 예: "Uploading 40%" / "업로드 40%"
+    pub fn progress(self, pct: u64) -> String {
+        match self {
+            Lang::Ko => format!("업로드 {pct}%"),
+            Lang::En => format!("Uploading {pct}%"),
+        }
+    }
+
     /// 언어에 맞는 문자열을 고른다.
     pub fn pick<'a>(self, ko: &'a str, en: &'a str) -> &'a str {
         match self {
@@ -39,6 +47,12 @@ mod tests {
     fn korean_setting() {
         assert_eq!(Lang::from_setting("ko_KR.UTF-8"), Lang::Ko);
         assert_eq!(Lang::from_setting("ko"), Lang::Ko);
+    }
+
+    #[test]
+    fn progress_text() {
+        assert_eq!(Lang::En.progress(40), "Uploading 40%");
+        assert_eq!(Lang::Ko.progress(100), "업로드 100%");
     }
 
     #[test]
