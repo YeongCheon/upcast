@@ -1,0 +1,164 @@
+//! 설정 폴더: OAuth 클라이언트 파일과 프로필별 토큰.
+//!
+//! 기본 위치는 `~/.config/upcast`, `UPCAST_CONFIG_DIR` 로 바꿀 수 있다.
+use crate::error::{CliError, Result};
+use serde::Deserialize;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+pub fn config_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("UPCAST_CONFIG_DIR") {
+        return expand_home(Path::new(&dir));
+    }
+    home().join(".config").join("upcast")
+}
+
+fn home() -> PathBuf {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+        .unwrap_or_default()
+}
+
+pub fn expand_home(p: &Path) -> PathBuf {
+    match p.strip_prefix("~") {
+        Ok(rest) => home().join(rest),
+        Err(_) => p.to_path_buf(),
+    }
+}
+
+pub fn valid_profile(profile: &str) -> bool {
+    !profile.is_empty()
+        && profile
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+pub fn token_path(profile: &str) -> Result<PathBuf> {
+    if !valid_profile(profile) {
+        return Err(CliError::usage(format!(
+            "프로필 이름은 영문·숫자·-·_ 만 쓸 수 있습니다: {profile:?}"
+        )));
+    }
+    Ok(config_dir().join("tokens").join(format!("{profile}.json")))
+}
+
+/// Google Cloud 콘솔에서 내려받은 "데스크톱 앱" OAuth 클라이언트.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Client {
+    pub client_id: String,
+    pub client_secret: String,
+    #[serde(default = "default_auth_uri")]
+    pub auth_uri: String,
+    #[serde(default = "default_token_uri")]
+    pub token_uri: String,
+}
+
+fn default_auth_uri() -> String {
+    "https://accounts.google.com/o/oauth2/auth".into()
+}
+fn default_token_uri() -> String {
+    "https://oauth2.googleapis.com/token".into()
+}
+
+#[derive(Deserialize)]
+struct ClientFile {
+    installed: Option<Client>,
+    web: Option<Client>,
+}
+
+pub fn load_client() -> Result<Client> {
+    let path = config_dir().join("client.json");
+    let text = fs::read_to_string(&path).map_err(|_| {
+        CliError::usage(format!(
+            "OAuth 클라이언트 파일이 없습니다: {}",
+            path.display()
+        ))
+    })?;
+    parse_client(&text).map_err(|e| CliError::usage(format!("{}: {e}", path.display())))
+}
+
+pub fn parse_client(text: &str) -> std::result::Result<Client, String> {
+    let f: ClientFile =
+        serde_json::from_str(text).map_err(|e| format!("client.json 을 읽지 못했습니다: {e}"))?;
+    f.installed
+        .or(f.web)
+        .ok_or_else(|| "client.json 에 installed 클라이언트가 없습니다".into())
+}
+
+/// 본인만 읽을 수 있게 쓴다 (폴더 700, 파일 600).
+pub fn write_private(path: &Path, text: &str) -> Result<()> {
+    let dir = path.parent().expect("token path has a parent");
+    fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+        let tmp = path.with_extension("json.tmp");
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        f.write_all(text.as_bytes())?;
+        f.sync_all()?;
+        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
+        fs::rename(&tmp, path)?;
+    }
+    #[cfg(not(unix))]
+    {
+        let mut f = fs::File::create(path)?;
+        f.write_all(text.as_bytes())?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn profile_names() {
+        assert!(valid_profile("minsim"));
+        assert!(valid_profile("a-b_1"));
+        assert!(!valid_profile(""));
+        assert!(!valid_profile("../x"));
+        assert!(!valid_profile("a b"));
+    }
+
+    #[test]
+    fn client_file_installed() {
+        let c = parse_client(
+            r#"{"installed":{"client_id":"id","client_secret":"s","token_uri":"https://t"}}"#,
+        )
+        .unwrap();
+        assert_eq!(c.client_id, "id");
+        assert_eq!(c.token_uri, "https://t");
+        assert_eq!(c.auth_uri, default_auth_uri());
+        assert!(parse_client(r#"{"other":{}}"#).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_write_sets_modes() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("upcast-test-{}", std::process::id()));
+        let path = dir.join("tokens").join("p.json");
+        write_private(&path, "{}").unwrap();
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            fs::metadata(path.parent().unwrap())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
