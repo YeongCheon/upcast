@@ -22,12 +22,6 @@ curl --proto '=https' --tlsv1.2 -LsSf https://github.com/YeongCheon/upcast/relea
 powershell -ExecutionPolicy Bypass -c "irm https://github.com/YeongCheon/upcast/releases/latest/download/upcast-installer.ps1 | iex"
 ```
 
-**Homebrew**
-
-```sh
-brew install YeongCheon/tap/upcast
-```
-
 **npm**
 
 ```sh
@@ -103,7 +97,7 @@ cargo clippy --all-targets
 | `src/config.rs` | Config folder, OAuth client (`client.json` or built-in), private file writes |
 | `src/probe.rs` | Read size and duration with ffprobe |
 
-Releases are built by [dist](https://github.com/axodotdev/cargo-dist): pushing a tag like `v0.1.0` builds all platforms, creates the GitHub release and publishes the Homebrew formula and npm package.
+Releases are built by [dist](https://github.com/axodotdev/cargo-dist): pushing a tag like `v0.1.0` builds all platforms, creates the GitHub release and publishes the npm package.
 
 ## License
 
