@@ -1,0 +1,12 @@
+- name: Use Upcast OAuth client
+  shell: bash
+  env:
+    UPCAST_CLIENT_ID: ${{ secrets.UPCAST_CLIENT_ID }}
+    UPCAST_CLIENT_SECRET: ${{ secrets.UPCAST_CLIENT_SECRET }}
+  run: |
+    if [ -z "$UPCAST_CLIENT_ID" ] || [ -z "$UPCAST_CLIENT_SECRET" ]; then
+      echo "::error::UPCAST_CLIENT_ID / UPCAST_CLIENT_SECRET secrets are not set"
+      exit 1
+    fi
+    echo "UPCAST_CLIENT_ID=$UPCAST_CLIENT_ID" >> "$GITHUB_ENV"
+    echo "UPCAST_CLIENT_SECRET=$UPCAST_CLIENT_SECRET" >> "$GITHUB_ENV"

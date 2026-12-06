@@ -2,6 +2,13 @@
 name = "upcast"
 version = "0.1.0"
 edition = "2024"
+description = "Publish videos to your own YouTube channel from the command line"
+license = "MIT"
+repository = "https://github.com/YeongCheon/upcast"
+homepage = "https://upcast.enviest.com"
+readme = "README.md"
+keywords = ["youtube", "upload", "cli"]
+categories = ["command-line-utilities", "multimedia::video"]
 
 [dependencies]
 base64 = "0.23.1"

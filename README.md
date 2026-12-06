@@ -1,91 +1,110 @@
-# upcast
+# Upcast
 
-명령줄에서 내 YouTube 채널에 영상을 올리는 CLI입니다 (YouTube Data API v3, Rust).
-파이썬 [`ytup`](../../youtube-uploader)을 옮긴 것으로, 명령·옵션·출력·종료 코드가 같습니다.
+Publish videos to your own YouTube channel from the command line.
+Upcast uploads a video file with its title, description, tags, thumbnail and publishing schedule, then can check processing status, change privacy and post a first comment — so a video can go from a render folder to YouTube without opening a browser.
 
-- Google OAuth 앱 이름: **Upcast** (GCP 프로젝트 `youtube-uploader-110151`)
-- 홈페이지·개인정보처리방침·약관: <https://upcast.enviest.com> ([`upcast-site/`](../upcast-site/))
+- Homepage: <https://upcast.enviest.com>
+- Privacy policy: <https://upcast.enviest.com/privacy/> · Terms: <https://upcast.enviest.com/terms/>
 
-## 설치
+> CLI messages are currently in Korean. Results are printed as JSON on stdout.
+
+## Install
+
+**macOS / Linux (shell)**
 
 ```sh
-cargo install --path .
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/YeongCheon/upcast/releases/latest/download/upcast-installer.sh | sh
 ```
 
-## 설정 파일 (`~/.config/upcast`, 권한 700)
+**Windows (PowerShell)**
 
-| 파일 | 내용 |
-|---|---|
-| `client.json` | Google Cloud 콘솔에서 내려받은 OAuth **데스크톱 앱** 클라이언트 |
-| `tokens/<profile>.json` | 채널별 로그인 토큰 (600) |
-
-`UPCAST_CONFIG_DIR`로 위치를 바꿀 수 있습니다. 토큰 파일은 google-auth(파이썬)와 같은 필드 이름을 써서 예전 `ytup` 토큰도 읽습니다.
-다만 갱신할 때 `client_id`/`client_secret` 없이 다시 쓰므로, `ytup`과 같은 폴더를 함께 쓰지 말고 복사해서 쓰세요.
-
-`upcast auth`는 기본 브라우저로 로그인 주소를 엽니다. `UPCAST_NO_BROWSER=1`이면 열지 않고 주소만 stderr에 찍으니, 원하는 브라우저에 붙여 넣으면 됩니다.
-
-```sh
-mkdir -p ~/.config/upcast && chmod 700 ~/.config/upcast
-cp -R ~/.config/youtube-uploader/{client.json,tokens} ~/.config/upcast/
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://github.com/YeongCheon/upcast/releases/latest/download/upcast-installer.ps1 | iex"
 ```
 
-## 사용법
+**Homebrew**
 
 ```sh
-upcast auth   --profile minsim     # 처음 한 번. 브라우저에서 계정과 채널을 고른다
-upcast whoami --profile minsim
+brew install YeongCheon/tap/upcast
+```
 
-upcast upload video.mp4 --profile minsim \
-  --title "제목" --description-file desc.txt --tags "법안,국회" \
-  --synthetic --category 25 --language ko \
+**npm**
+
+```sh
+npm install -g upcast-cli   # installs the `upcast` command
+npx upcast-cli --help       # or run without installing
+```
+
+Prebuilt binaries for every platform are also on the [Releases](https://github.com/YeongCheon/upcast/releases) page.
+
+### Build from source
+
+```sh
+cargo install --git https://github.com/YeongCheon/upcast
+```
+
+Release builds include Upcast's OAuth client. A build from source does not, so put your own OAuth **Desktop app** client (downloaded from Google Cloud console, YouTube Data API v3 enabled) at `~/.config/upcast/client.json`, or set `UPCAST_CLIENT_ID` and `UPCAST_CLIENT_SECRET` while building.
+
+## Usage
+
+```sh
+upcast auth   --profile mychannel   # once: pick the Google account and channel in the browser
+upcast whoami --profile mychannel
+
+upcast upload video.mp4 --profile mychannel \
+  --title "Title" --description-file desc.txt --tags "tag1,tag2" \
+  --category 22 --language en \
   --thumbnail thumb.png \
   --privacy private --publish-at 2026-12-07T21:00:00+09:00 \
-  --expect-channel UCONzsxB7MylnZLKuUb74c9g
+  --expect-channel UCxxxxxxxxxxxxxxxxxxxxxx
 
-upcast status VIDEO_ID --profile minsim
-upcast set-privacy VIDEO_ID public --profile minsim
-upcast comment VIDEO_ID "첫 댓글" --profile minsim
+upcast status VIDEO_ID --profile mychannel
+upcast set-privacy VIDEO_ID public --profile mychannel
+upcast comment VIDEO_ID "First comment" --profile mychannel
 ```
 
-- 결과는 stdout에 JSON 한 개(`video_id`, `url`, `shorts_url`, `privacy` …), 진행 상황과 경고는 stderr.
-- `--synthetic`: 「변경되거나 합성된 콘텐츠」 표시(`containsSyntheticMedia`). 실사형 AI 영상이면 꼭 붙입니다.
-- `--publish-at`: 비공개로 올린 뒤 그 시각에 공개. `--privacy private`일 때만.
-- `--comment`: 일부 공개·공개로 올릴 때만 답니다. YouTube가 비공개 영상엔 댓글을 받지 않아서, 비공개 업로드면 건너뛰고 공개 범위를 바꾼 뒤 `upcast comment`로 답니다.
-- `--thumbnail`: 채널에 맞춤 썸네일 권한(채널 인증)이 있어야 합니다. 없으면 403이 나고 업로드 결과의 `thumbnail`에 오류가 남습니다.
-- `--expect-channel`: 로그인 채널이 다르면 올리지 않고 종료 코드 5.
-- `--dry-run`: 요청 본문만 출력.
-- 썸네일은 처리가 끝나길 기다린 뒤(`--thumbnail-wait`, 기본 600초) 넣고, 실패해도 업로드 실패로 치지 않습니다.
-- `ffprobe`가 있으면 가로 영상·3분 초과를 쇼츠 경고로 알려 줍니다.
+- One profile per channel. Tokens are stored in `~/.config/upcast/tokens/<profile>.json` (folder 700, file 600); `UPCAST_CONFIG_DIR` moves the folder.
+- `upcast auth` opens your default browser. With `UPCAST_NO_BROWSER=1` it only prints the sign-in URL (on stderr).
+- `--synthetic` marks the video as altered or synthetic content (`containsSyntheticMedia`).
+- `--publish-at` uploads as private and lets YouTube publish at that time (requires `--privacy private`).
+- `--comment` is posted only for unlisted/public uploads; YouTube does not accept comments on private videos, so use `upcast comment` after changing privacy.
+- `--thumbnail` needs custom-thumbnail permission on the channel (a verified channel). The thumbnail is set after processing finishes (`--thumbnail-wait`, default 600 s); a failure is reported but does not fail the upload.
+- `--expect-channel` refuses to upload if the signed-in channel differs (exit code 5).
+- `--dry-run` prints the request body only.
+- If `ffprobe` is installed, Upcast warns when a video will not be treated as a Short.
 
-## 종료 코드
+### Exit codes
 
-| 코드 | 뜻 |
+| Code | Meaning |
 |---|---|
-| 0 | 성공 |
-| 2 | 입력 오류 |
-| 3 | 다시 로그인 필요 (`upcast auth`) |
-| 4 | API 오류 |
-| 5 | 채널 불일치 |
+| 0 | Success |
+| 2 | Invalid input |
+| 3 | Sign-in required (`upcast auth`) |
+| 4 | API error |
+| 5 | Channel mismatch |
 
-## 구조
+## Privacy
 
-| 파일 | 역할 |
-|---|---|
-| `src/main.rs` | 명령줄 파싱(clap), 명령 실행, JSON 출력 |
-| `src/body.rs` | 요청 본문·태그·예약 시각 검사 (순수 함수) |
-| `src/oauth.rs` | 루프백 + PKCE 로그인, 토큰 저장·갱신 |
-| `src/youtube.rs` | YouTube API 호출, 재개 가능한 업로드(8 MiB 단위, 5xx·네트워크 오류 재시도) |
-| `src/config.rs` | 설정 폴더, `client.json`, 비공개 파일 쓰기 |
-| `src/probe.rs` | ffprobe로 크기·길이 읽기 |
+Upcast runs entirely on your computer. Tokens stay in your home folder and API calls go directly from your computer to the YouTube Data API; no Google user data is sent to Enviest. Upcast requests `youtube.upload` (upload, thumbnails) and `youtube.force-ssl` (confirm channel, read status, change privacy, comment). You can revoke access at any time in your [Google Account permissions](https://myaccount.google.com/permissions). Upcast's use of information received from Google APIs adheres to the [Google API Services User Data Policy](https://developers.google.com/terms/api-services-user-data-policy), including the Limited Use requirements. By using Upcast you agree to the [YouTube Terms of Service](https://www.youtube.com/t/terms).
 
-## OAuth 범위
-
-`youtube.upload`(업로드·썸네일), `youtube.force-ssl`(채널 확인, 상태 조회, 공개 범위 변경, 댓글).
-범위를 바꾸면 GCP 「데이터 액세스」와 [`upcast-site`](../upcast-site/)의 방침도 함께 고칩니다.
-
-## 테스트
+## Development
 
 ```sh
 cargo test
 cargo clippy --all-targets
 ```
+
+| File | Role |
+|---|---|
+| `src/main.rs` | CLI parsing (clap), commands, JSON output |
+| `src/body.rs` | Request body, tag and schedule validation (pure functions) |
+| `src/oauth.rs` | Loopback + PKCE sign-in, token storage and refresh |
+| `src/youtube.rs` | YouTube API calls, resumable upload (8 MiB chunks, retries on 5xx/network errors) |
+| `src/config.rs` | Config folder, OAuth client (`client.json` or built-in), private file writes |
+| `src/probe.rs` | Read size and duration with ffprobe |
+
+Releases are built by [dist](https://github.com/axodotdev/cargo-dist): pushing a tag like `v0.1.0` builds all platforms, creates the GitHub release and publishes the Homebrew formula and npm package.
+
+## License
+
+MIT
