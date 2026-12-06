@@ -4,6 +4,7 @@
 //! 종료 코드: 0 성공, 2 입력 오류, 3 다시 로그인 필요, 4 API 오류, 5 채널 불일치.
 mod body;
 mod config;
+mod confirm;
 mod error;
 mod oauth;
 mod platform;

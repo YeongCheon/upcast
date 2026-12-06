@@ -1,0 +1,390 @@
+//! 틱톡 게시 직전의 대화형 확인. 계정 표시, 공개 범위 선택(기본값 없음), 상호작용·광고 콘텐츠 설정,
+//! 음악 사용 동의 안내, 명시적 확인을 거친다 (TikTok Content Posting 심사 요건).
+// 후속 작업(publish 명령)에서 사용되기 전까지 미사용 경고를 막는다.
+#![allow(dead_code)]
+use crate::tiktok::{CreatorInfo, PostSettings};
+use std::io::{BufRead, Write};
+
+/// 명령줄에서 이미 정해진 값. `privacy` 가 있으면 공개 범위는 묻지 않고 보여 주기만 한다.
+pub struct Preset {
+    /// 틱톡 값, 예 "SELF_ONLY"
+    pub privacy: Option<String>,
+    pub caption: String,
+    pub aigc: bool,
+    pub cover_ms: Option<u64>,
+    /// 예: "clip.mp4 (42초)"
+    pub video_label: String,
+}
+
+pub enum Answer {
+    Post(PostSettings),
+    Declined,
+}
+
+/// CLI 의 `--privacy-tiktok` 값을 틱톡 `privacy_level` 로 바꾼다.
+pub fn map_privacy(cli: &str) -> Option<&'static str> {
+    match cli {
+        "public" => Some("PUBLIC_TO_EVERYONE"),
+        "private" => Some("SELF_ONLY"),
+        "friends" => Some("MUTUAL_FOLLOW_FRIENDS"),
+        "followers" => Some("FOLLOWER_OF_CREATOR"),
+        _ => None,
+    }
+}
+
+/// 미리 정한 공개 범위를 이 계정이 허용하는지 확인한다.
+pub fn check_preset(info: &CreatorInfo, p: &Preset) -> Result<(), String> {
+    match &p.privacy {
+        Some(x) if !info.privacy_options.contains(x) => Err(format!(
+            "틱톡이 허용하지 않는 공개 범위입니다: {x}. 가능: {}. 감사 전이면 --privacy-tiktok private 를 쓰세요",
+            info.privacy_options.join(", ")
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// 한 줄을 읽어 앞뒤 공백을 뗀다. EOF 면 None.
+fn read_line(input: &mut dyn BufRead) -> std::io::Result<Option<String>> {
+    let mut line = String::new();
+    if input.read_line(&mut line)? == 0 {
+        return Ok(None);
+    }
+    Ok(Some(line.trim().to_string()))
+}
+
+/// 1..=max 중 하나를 고를 때까지 묻는다. 기본값 없음, EOF 면 None.
+fn ask_choice(
+    input: &mut dyn BufRead,
+    out: &mut dyn Write,
+    prompt: &str,
+    max: usize,
+) -> std::io::Result<Option<usize>> {
+    loop {
+        write!(out, "{prompt}")?;
+        out.flush()?;
+        let Some(line) = read_line(input)? else {
+            return Ok(None);
+        };
+        match line.parse::<usize>() {
+            Ok(n) if (1..=max).contains(&n) => return Ok(Some(n)),
+            _ => writeln!(out, "1~{max} 중에서 골라 주세요.")?,
+        }
+    }
+}
+
+/// y/n 으로 답할 때까지 묻는다. 기본값 없음, EOF 면 None.
+fn ask_yes_no(
+    input: &mut dyn BufRead,
+    out: &mut dyn Write,
+    prompt: &str,
+) -> std::io::Result<Option<bool>> {
+    loop {
+        write!(out, "{prompt}")?;
+        out.flush()?;
+        let Some(line) = read_line(input)? else {
+            return Ok(None);
+        };
+        match line.to_lowercase().as_str() {
+            "y" | "yes" => return Ok(Some(true)),
+            "n" | "no" => return Ok(Some(false)),
+            _ => writeln!(out, "y 또는 n 으로 답해 주세요.")?,
+        }
+    }
+}
+
+/// 댓글/듀엣/스티치 하나를 묻는다. 계정 설정으로 꺼져 있으면 묻지 않고 false.
+fn ask_interaction(
+    input: &mut dyn BufRead,
+    out: &mut dyn Write,
+    label: &str,
+    disabled: bool,
+) -> std::io::Result<Option<bool>> {
+    if disabled {
+        writeln!(out, "{label} 허용: 허용 안 됨(계정 설정)")?;
+        return Ok(Some(false));
+    }
+    ask_yes_no(input, out, &format!("{label} 허용? [y/n] "))
+}
+
+pub fn ask(
+    info: &CreatorInfo,
+    p: &Preset,
+    input: &mut dyn BufRead,
+    out: &mut dyn Write,
+) -> std::io::Result<Answer> {
+    // 1. 계정·영상·캡션
+    writeln!(out, "틱톡 계정: {} (@{})", info.nickname, info.username)?;
+    writeln!(out, "영상: {}", p.video_label)?;
+    let preview: String = p.caption.chars().take(100).collect();
+    writeln!(out, "캡션: {preview}")?;
+
+    // 2. 공개 범위
+    let privacy = match &p.privacy {
+        Some(x) => {
+            writeln!(out, "공개 범위: {x}")?;
+            x.clone()
+        }
+        None => {
+            writeln!(out, "공개 범위를 고르세요:")?;
+            for (i, opt) in info.privacy_options.iter().enumerate() {
+                writeln!(out, "  {}) {opt}", i + 1)?;
+            }
+            let Some(n) = ask_choice(input, out, "번호: ", info.privacy_options.len())? else {
+                return Ok(Answer::Declined);
+            };
+            info.privacy_options[n - 1].clone()
+        }
+    };
+
+    // 3. 상호작용
+    let Some(allow_comment) = ask_interaction(input, out, "댓글", info.comment_disabled)? else {
+        return Ok(Answer::Declined);
+    };
+    let Some(allow_duet) = ask_interaction(input, out, "듀엣", info.duet_disabled)? else {
+        return Ok(Answer::Declined);
+    };
+    let Some(allow_stitch) = ask_interaction(input, out, "스티치", info.stitch_disabled)? else {
+        return Ok(Answer::Declined);
+    };
+
+    // 4. 광고 콘텐츠
+    let commercial = loop {
+        writeln!(out, "광고 콘텐츠 공개:")?;
+        writeln!(out, "  1) 없음")?;
+        writeln!(out, "  2) 내 브랜드 홍보")?;
+        writeln!(out, "  3) 브랜디드 콘텐츠(타인 협찬)")?;
+        let Some(n) = ask_choice(input, out, "번호: ", 3)? else {
+            return Ok(Answer::Declined);
+        };
+        if n == 3 && privacy == "SELF_ONLY" {
+            writeln!(
+                out,
+                "브랜디드 콘텐츠는 '나만 보기'로 올릴 수 없습니다(틱톡 규칙). 다른 항목을 고르세요."
+            )?;
+            continue;
+        }
+        break n;
+    };
+    let brand_organic = commercial == 2;
+    let brand_content = commercial == 3;
+
+    // 5. 음악 사용 동의 안내
+    writeln!(
+        out,
+        "게시하면 TikTok 음악 사용 확인(Music Usage Confirmation)에 동의하게 됩니다."
+    )?;
+    if brand_content {
+        writeln!(
+            out,
+            "브랜디드 콘텐츠 정책(Branded Content Policy)에도 동의하게 됩니다."
+        )?;
+    }
+
+    // 6. 최종 확인: y/yes 만 게시, 그 외·EOF 는 취소
+    write!(out, "틱톡에 게시할까요? [y/N] ")?;
+    out.flush()?;
+    let confirmed = matches!(
+        read_line(input)?.map(|s| s.to_lowercase()).as_deref(),
+        Some("y" | "yes")
+    );
+    if !confirmed {
+        return Ok(Answer::Declined);
+    }
+
+    Ok(Answer::Post(PostSettings {
+        privacy,
+        allow_comment,
+        allow_duet,
+        allow_stitch,
+        brand_organic,
+        brand_content,
+        aigc: p.aigc,
+        cover_ms: p.cover_ms,
+        caption: p.caption.clone(),
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    fn info(options: &[&str]) -> CreatorInfo {
+        CreatorInfo {
+            username: "user".into(),
+            nickname: "닉네임".into(),
+            privacy_options: options.iter().map(|s| s.to_string()).collect(),
+            comment_disabled: false,
+            duet_disabled: false,
+            stitch_disabled: false,
+            max_duration_sec: 600,
+        }
+    }
+
+    fn preset(privacy: Option<&str>) -> Preset {
+        Preset {
+            privacy: privacy.map(String::from),
+            caption: "안녕".into(),
+            aigc: false,
+            cover_ms: None,
+            video_label: "clip.mp4 (42초)".into(),
+        }
+    }
+
+    fn run(info: &CreatorInfo, p: &Preset, input: &str) -> (Answer, String) {
+        let mut out = Vec::new();
+        let ans = ask(info, p, &mut Cursor::new(input.to_string()), &mut out).unwrap();
+        (ans, String::from_utf8(out).unwrap())
+    }
+
+    #[test]
+    fn preset_not_allowed_is_error() {
+        let i = info(&["SELF_ONLY"]);
+        let err = check_preset(&i, &preset(Some("PUBLIC_TO_EVERYONE"))).unwrap_err();
+        assert!(err.contains("--privacy-tiktok private"));
+        assert!(err.contains("PUBLIC_TO_EVERYONE"));
+        assert!(err.contains("SELF_ONLY"));
+        assert!(check_preset(&i, &preset(Some("SELF_ONLY"))).is_ok());
+        assert!(check_preset(&i, &preset(None)).is_ok());
+    }
+
+    #[test]
+    fn asks_privacy_without_default() {
+        let i = info(&["SELF_ONLY", "PUBLIC_TO_EVERYONE"]);
+        let (ans, out) = run(&i, &preset(None), "\n1\ny\ny\ny\n1\ny\n");
+        let Answer::Post(s) = ans else {
+            panic!("Post 여야 함")
+        };
+        assert_eq!(s.privacy, "SELF_ONLY");
+        assert!(s.allow_comment && s.allow_duet && s.allow_stitch);
+        assert!(!s.brand_organic && !s.brand_content);
+        assert_eq!(s.caption, "안녕");
+        assert!(out.contains("1~2 중에서 골라 주세요."));
+    }
+
+    #[test]
+    fn second_privacy_option_is_selectable() {
+        let i = info(&["SELF_ONLY", "PUBLIC_TO_EVERYONE"]);
+        let (ans, _) = run(&i, &preset(None), "2\nn\nn\nn\n2\nyes\n");
+        let Answer::Post(s) = ans else {
+            panic!("Post 여야 함")
+        };
+        assert_eq!(s.privacy, "PUBLIC_TO_EVERYONE");
+        assert!(!s.allow_comment && !s.allow_duet && !s.allow_stitch);
+        assert!(s.brand_organic && !s.brand_content);
+    }
+
+    #[test]
+    fn preset_privacy_is_shown_not_asked() {
+        let i = info(&["SELF_ONLY", "PUBLIC_TO_EVERYONE"]);
+        // 공개 범위 입력 줄이 없다: y y y 1 y
+        let (ans, out) = run(&i, &preset(Some("PUBLIC_TO_EVERYONE")), "y\ny\ny\n1\ny\n");
+        let Answer::Post(s) = ans else {
+            panic!("Post 여야 함")
+        };
+        assert_eq!(s.privacy, "PUBLIC_TO_EVERYONE");
+        assert!(out.contains("공개 범위: PUBLIC_TO_EVERYONE"));
+    }
+
+    #[test]
+    fn disabled_interactions_not_asked() {
+        let mut i = info(&["SELF_ONLY"]);
+        i.comment_disabled = true;
+        // 댓글 줄 없음: 듀엣 y, 스티치 y, 광고 1, 확인 y
+        let (ans, out) = run(&i, &preset(Some("SELF_ONLY")), "y\ny\n1\ny\n");
+        let Answer::Post(s) = ans else {
+            panic!("Post 여야 함")
+        };
+        assert!(out.contains("허용 안 됨"));
+        assert!(!s.allow_comment);
+        assert!(s.allow_duet && s.allow_stitch);
+    }
+
+    #[test]
+    fn branded_with_private_reasks() {
+        let i = info(&["SELF_ONLY", "PUBLIC_TO_EVERYONE"]);
+        let (ans, out) = run(&i, &preset(None), "1\ny\ny\ny\n3\n1\ny\n");
+        let Answer::Post(s) = ans else {
+            panic!("Post 여야 함")
+        };
+        assert!(out.contains("나만 보기"));
+        assert!(!s.brand_content && !s.brand_organic);
+    }
+
+    #[test]
+    fn branded_with_public_is_accepted_and_mentions_policy() {
+        let i = info(&["SELF_ONLY", "PUBLIC_TO_EVERYONE"]);
+        let (ans, out) = run(&i, &preset(None), "2\ny\ny\ny\n3\ny\n");
+        let Answer::Post(s) = ans else {
+            panic!("Post 여야 함")
+        };
+        assert!(s.brand_content && !s.brand_organic);
+        assert!(out.contains("브랜디드 콘텐츠 정책"));
+    }
+
+    #[test]
+    fn non_branded_does_not_mention_branded_policy() {
+        let i = info(&["SELF_ONLY"]);
+        let (_, out) = run(&i, &preset(Some("SELF_ONLY")), "y\ny\ny\n1\ny\n");
+        assert!(!out.contains("브랜디드 콘텐츠 정책"));
+    }
+
+    #[test]
+    fn invalid_yes_no_reasks() {
+        let i = info(&["SELF_ONLY"]);
+        let (ans, out) = run(&i, &preset(Some("SELF_ONLY")), "maybe\ny\ny\ny\n1\ny\n");
+        assert!(matches!(ans, Answer::Post(_)));
+        assert!(out.contains("y 또는 n 으로 답해 주세요."));
+    }
+
+    #[test]
+    fn eof_declines() {
+        let i = info(&["SELF_ONLY"]);
+        let (ans, _) = run(&i, &preset(None), "");
+        assert!(matches!(ans, Answer::Declined));
+        // 중간에 끊겨도 취소
+        let (ans, _) = run(&i, &preset(Some("SELF_ONLY")), "y\ny\n");
+        assert!(matches!(ans, Answer::Declined));
+    }
+
+    #[test]
+    fn n_declines() {
+        let i = info(&["SELF_ONLY"]);
+        let (ans, _) = run(&i, &preset(Some("SELF_ONLY")), "y\ny\ny\n1\nn\n");
+        assert!(matches!(ans, Answer::Declined));
+        let (ans, _) = run(&i, &preset(Some("SELF_ONLY")), "y\ny\ny\n1\n\n");
+        assert!(matches!(ans, Answer::Declined));
+    }
+
+    #[test]
+    fn output_has_music_consent_and_account() {
+        let i = info(&["SELF_ONLY"]);
+        let (_, out) = run(&i, &preset(Some("SELF_ONLY")), "y\ny\ny\n1\ny\n");
+        assert!(out.contains("Music Usage Confirmation"));
+        assert!(out.contains("@user"));
+        assert!(out.contains("clip.mp4 (42초)"));
+    }
+
+    #[test]
+    fn caption_preview_is_first_100_chars_not_bytes() {
+        let i = info(&["SELF_ONLY"]);
+        let mut p = preset(Some("SELF_ONLY"));
+        p.caption = "가".repeat(150);
+        let (ans, out) = run(&i, &p, "y\ny\ny\n1\ny\n");
+        assert!(out.contains(&format!("캡션: {}\n", "가".repeat(100))));
+        assert!(!out.contains(&"가".repeat(101)));
+        let Answer::Post(s) = ans else {
+            panic!("Post 여야 함")
+        };
+        assert_eq!(s.caption.chars().count(), 150);
+    }
+
+    #[test]
+    fn map_privacy_values() {
+        assert_eq!(map_privacy("public"), Some("PUBLIC_TO_EVERYONE"));
+        assert_eq!(map_privacy("private"), Some("SELF_ONLY"));
+        assert_eq!(map_privacy("friends"), Some("MUTUAL_FOLLOW_FRIENDS"));
+        assert_eq!(map_privacy("followers"), Some("FOLLOWER_OF_CREATOR"));
+        assert_eq!(map_privacy("unlisted"), None);
+    }
+}
