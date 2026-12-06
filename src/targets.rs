@@ -7,7 +7,7 @@ use crate::oauth;
 use crate::platform::Platform;
 use crate::publish::{Job, Prepared, Target};
 use crate::relay;
-use crate::tiktok::{PostSettings, TikTok};
+use crate::tiktok::{PollOutcome, PostSettings, TikTok};
 use crate::youtube::YouTube;
 use serde_json::{Map, Value, json};
 use std::io::{BufRead, Write};
@@ -235,26 +235,31 @@ impl TikTokTarget {
     }
 }
 
-/// 업로드는 끝났다. 상태 조회가 실패해도 성공으로 보고하되 상태는 모른다고 적는다.
+/// 업로드는 끝났다. 틱톡이 게시 실패로 알리면 실패(code 4)다.
+/// 상태 조회만 오류로 끝났으면 결과를 모를 뿐이므로 성공으로 보고하되 상태는 "unknown" 이다.
 fn tiktok_result(
     publish_id: &str,
     username: &str,
-    status: Result<Map<String, Value>>,
-) -> Map<String, Value> {
+    outcome: PollOutcome,
+) -> Result<Map<String, Value>> {
     let mut m = Map::new();
     m.insert("publish_id".into(), json!(publish_id));
     m.insert("username".into(), json!(username));
-    match status {
-        Ok(s) => m.extend(s),
-        Err(e) => {
+    match outcome {
+        PollOutcome::Done(s) => m.extend(s),
+        PollOutcome::Failed(reason) => {
+            return Err(CliError::api(format!(
+                "틱톡 게시 실패: {reason} (publish_id: {publish_id})"
+            )));
+        }
+        PollOutcome::Unknown(why) => {
             log(&format!(
-                "경고: 틱톡 게시 상태를 확인하지 못했습니다 — {e} (업로드는 끝났습니다. 앱에서 확인하세요)"
+                "경고: 틱톡 게시 상태를 확인하지 못했습니다 — {why} (업로드는 끝났습니다. 앱에서 확인하세요)"
             ));
             m.insert("status".into(), json!("unknown"));
-            m.insert("status_error".into(), json!(e.msg));
         }
     }
-    m
+    Ok(m)
 }
 
 impl Target for TikTokTarget {
@@ -335,7 +340,7 @@ impl Target for TikTokTarget {
         let publish_id = tt.publish(&job.video, settings)?;
         log(&format!("틱톡 업로드 완료: {publish_id}"));
         let status = tt.wait_status(&publish_id, TIKTOK_STATUS_WAIT);
-        Ok(tiktok_result(&publish_id, username, status))
+        tiktok_result(&publish_id, username, status)
     }
 }
 
@@ -371,23 +376,30 @@ mod tests {
     }
 
     #[test]
-    fn tiktok_status_error_still_reports_ok_with_unknown_status() {
-        let m = tiktok_result("pid", "user", Err(CliError::api("네트워크")));
+    fn tiktok_unknown_outcome_is_ok_with_unknown_status() {
+        let m = tiktok_result("pid", "user", PollOutcome::Unknown("네트워크".into())).unwrap();
         assert_eq!(m["publish_id"], "pid");
         assert_eq!(m["username"], "user");
         assert_eq!(m["status"], "unknown");
-        assert!(m["status_error"].as_str().unwrap().contains("네트워크"));
+        assert!(!m.contains_key("status_error"));
     }
 
     #[test]
-    fn tiktok_status_ok_is_merged() {
+    fn tiktok_failed_outcome_is_api_error_with_reason() {
+        let err = tiktok_result("pid", "user", PollOutcome::Failed("bad_format".into()))
+            .expect_err("FAILED 는 실패여야 한다");
+        assert_eq!(err.code, 4);
+        assert!(err.msg.contains("bad_format"), "{}", err.msg);
+    }
+
+    #[test]
+    fn tiktok_done_outcome_is_merged() {
         let mut s = Map::new();
         s.insert("status".into(), json!("PUBLISH_COMPLETE"));
         s.insert("post_id".into(), json!("123"));
-        let m = tiktok_result("pid", "user", Ok(s));
+        let m = tiktok_result("pid", "user", PollOutcome::Done(s)).unwrap();
         assert_eq!(m["status"], "PUBLISH_COMPLETE");
         assert_eq!(m["post_id"], "123");
-        assert!(!m.contains_key("status_error"));
     }
 
     #[test]

@@ -19,6 +19,16 @@ const SINGLE_MAX: u64 = 64 * MIB;
 const CHUNK: u64 = 10 * MIB;
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
 
+/// `TikTok::wait_status` 의 결과.
+pub enum PollOutcome {
+    /// 게시 완료, 또는 시간이 다 돼서 마지막으로 본 상태 (`status`, 있으면 `post_id`)
+    Done(Map<String, Value>),
+    /// 틱톡이 게시 실패(FAILED)로 알려 줌. 값은 fail_reason
+    Failed(String),
+    /// 상태 조회가 오류로 끝나 결과를 모른다. 값은 오류 메시지
+    Unknown(String),
+}
+
 pub struct TikTok {
     http: Client,
     token: String,
@@ -251,40 +261,50 @@ impl TikTok {
     }
 
     /// 게시가 끝나거나(PUBLISH_COMPLETE/FAILED) 시간이 다 될 때까지 기다린다.
-    /// 시간이 다 되면 마지막 상태를 그대로 돌려준다 (업로드 자체는 성공했다).
-    pub fn wait_status(&self, publish_id: &str, timeout: Duration) -> Result<Map<String, Value>> {
+    /// 시간이 다 되면 마지막 상태를 `Done` 으로 돌려준다 (업로드 자체는 성공했다).
+    /// 상태 조회 자체가 실패하면 `Unknown` 이다: 게시 결과를 알 수 없을 뿐 실패로 단정할 수 없다.
+    pub fn wait_status(&self, publish_id: &str, timeout: Duration) -> PollOutcome {
         let deadline = Instant::now() + timeout;
         let mut last = "UNKNOWN".to_string();
         loop {
-            let v = self.post(
+            let v = match self.post(
                 "post/publish/status/fetch/",
                 &json!({"publish_id": publish_id}),
-            )?;
-            let d = &v["data"];
-            last = d["status"].as_str().unwrap_or(&last).to_string();
-            match last.as_str() {
-                "PUBLISH_COMPLETE" => {
-                    let mut m = Map::new();
-                    m.insert("status".into(), json!(last));
-                    // 필드명은 문서의 철자(publicaly_...)를 따른다. 값은 int64 목록.
-                    if let Some(id) = d["publicaly_available_post_id"].get(0) {
-                        m.insert("post_id".into(), json!(id.to_string().trim_matches('"')));
-                    }
-                    return Ok(m);
-                }
-                "FAILED" => {
-                    let reason = d["fail_reason"].as_str().unwrap_or("unknown");
-                    return Err(CliError::api(format!("게시 실패: {reason}")));
-                }
-                _ => {}
+            ) {
+                Ok(v) => v,
+                Err(e) => return PollOutcome::Unknown(e.msg),
+            };
+            if let Some(done) = poll_outcome(&v["data"], &mut last) {
+                return done;
             }
             if Instant::now() + POLL_INTERVAL >= deadline {
                 let mut m = Map::new();
                 m.insert("status".into(), json!(last));
-                return Ok(m);
+                return PollOutcome::Done(m);
             }
             std::thread::sleep(POLL_INTERVAL);
         }
+    }
+}
+
+/// 상태 조회 응답 한 건을 해석한다. 끝난 상태(완료·실패)면 결과를, 진행 중이면 `None` 을 돌려주고
+/// 마지막으로 본 상태를 `last` 에 남긴다.
+fn poll_outcome(d: &Value, last: &mut String) -> Option<PollOutcome> {
+    *last = d["status"].as_str().unwrap_or(last).to_string();
+    match last.as_str() {
+        "PUBLISH_COMPLETE" => {
+            let mut m = Map::new();
+            m.insert("status".into(), json!(last));
+            // 필드명은 문서의 철자(publicaly_...)를 따른다. 값은 int64 목록.
+            if let Some(id) = d["publicaly_available_post_id"].get(0) {
+                m.insert("post_id".into(), json!(id.to_string().trim_matches('"')));
+            }
+            Some(PollOutcome::Done(m))
+        }
+        "FAILED" => Some(PollOutcome::Failed(
+            d["fail_reason"].as_str().unwrap_or("unknown").to_string(),
+        )),
+        _ => None,
     }
 }
 
@@ -395,5 +415,42 @@ mod tests {
         );
         assert_eq!(e.code, crate::error::EXIT_API);
         assert!(e.msg.contains("LOG2") && e.msg.contains("spam_risk_too_many_posts"));
+    }
+
+    #[test]
+    fn poll_complete_has_status_and_post_id() {
+        let d = json!({"status": "PUBLISH_COMPLETE", "publicaly_available_post_id": [123]});
+        let mut last = String::new();
+        let Some(PollOutcome::Done(m)) = poll_outcome(&d, &mut last) else {
+            panic!("Done 이어야 함")
+        };
+        assert_eq!(m["status"], "PUBLISH_COMPLETE");
+        assert_eq!(m["post_id"], "123");
+    }
+
+    #[test]
+    fn poll_failed_carries_fail_reason() {
+        let d = json!({"status": "FAILED", "fail_reason": "file_format_check_failed"});
+        let mut last = String::new();
+        let Some(PollOutcome::Failed(r)) = poll_outcome(&d, &mut last) else {
+            panic!("Failed 여야 함")
+        };
+        assert_eq!(r, "file_format_check_failed");
+        let mut last = String::new();
+        let Some(PollOutcome::Failed(r)) = poll_outcome(&json!({"status": "FAILED"}), &mut last)
+        else {
+            panic!("Failed 여야 함")
+        };
+        assert_eq!(r, "unknown");
+    }
+
+    #[test]
+    fn poll_in_progress_keeps_last_status() {
+        let mut last = "UNKNOWN".to_string();
+        assert!(poll_outcome(&json!({"status": "PROCESSING_UPLOAD"}), &mut last).is_none());
+        assert_eq!(last, "PROCESSING_UPLOAD");
+        // status 필드가 빠진 응답은 이전 상태를 유지한다
+        assert!(poll_outcome(&json!({}), &mut last).is_none());
+        assert_eq!(last, "PROCESSING_UPLOAD");
     }
 }
