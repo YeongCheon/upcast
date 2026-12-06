@@ -22,6 +22,8 @@ cargo install --path .
 `UPCAST_CONFIG_DIR`로 위치를 바꿀 수 있습니다. 토큰 파일은 google-auth(파이썬)와 같은 필드 이름을 써서 예전 `ytup` 토큰도 읽습니다.
 다만 갱신할 때 `client_id`/`client_secret` 없이 다시 쓰므로, `ytup`과 같은 폴더를 함께 쓰지 말고 복사해서 쓰세요.
 
+`upcast auth`는 기본 브라우저로 로그인 주소를 엽니다. `UPCAST_NO_BROWSER=1`이면 열지 않고 주소만 stderr에 찍으니, 원하는 브라우저에 붙여 넣으면 됩니다.
+
 ```sh
 mkdir -p ~/.config/upcast && chmod 700 ~/.config/upcast
 cp -R ~/.config/youtube-uploader/{client.json,tokens} ~/.config/upcast/
@@ -42,11 +44,14 @@ upcast upload video.mp4 --profile minsim \
 
 upcast status VIDEO_ID --profile minsim
 upcast set-privacy VIDEO_ID public --profile minsim
+upcast comment VIDEO_ID "첫 댓글" --profile minsim
 ```
 
 - 결과는 stdout에 JSON 한 개(`video_id`, `url`, `shorts_url`, `privacy` …), 진행 상황과 경고는 stderr.
 - `--synthetic`: 「변경되거나 합성된 콘텐츠」 표시(`containsSyntheticMedia`). 실사형 AI 영상이면 꼭 붙입니다.
 - `--publish-at`: 비공개로 올린 뒤 그 시각에 공개. `--privacy private`일 때만.
+- `--comment`: 일부 공개·공개로 올릴 때만 답니다. YouTube가 비공개 영상엔 댓글을 받지 않아서, 비공개 업로드면 건너뛰고 공개 범위를 바꾼 뒤 `upcast comment`로 답니다.
+- `--thumbnail`: 채널에 맞춤 썸네일 권한(채널 인증)이 있어야 합니다. 없으면 403이 나고 업로드 결과의 `thumbnail`에 오류가 남습니다.
 - `--expect-channel`: 로그인 채널이 다르면 올리지 않고 종료 코드 5.
 - `--dry-run`: 요청 본문만 출력.
 - 썸네일은 처리가 끝나길 기다린 뒤(`--thumbnail-wait`, 기본 600초) 넣고, 실패해도 업로드 실패로 치지 않습니다.

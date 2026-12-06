@@ -75,6 +75,13 @@ enum Cmd {
         #[arg(value_enum)]
         privacy: Privacy,
     },
+    /// 내 영상에 댓글을 단다 (비공개 영상에는 달 수 없다)
+    Comment {
+        #[command(flatten)]
+        p: Profile,
+        video_id: String,
+        text: String,
+    },
 }
 
 #[derive(Args)]
@@ -250,7 +257,12 @@ fn upload(a: &UploadArgs) -> Result<Value> {
         }
     }
 
-    if let Some(text) = &a.comment {
+    let is_private = result["privacy"].as_str() == Some("private");
+    if let (Some(_), true) = (&a.comment, is_private) {
+        // YouTube는 비공개 영상에 댓글을 받지 않는다 (403)
+        log("경고: 비공개 영상에는 댓글을 달 수 없어 건너뜁니다. 공개 범위를 바꾼 뒤 `upcast comment`로 다세요.");
+        result.insert("comment".into(), json!("skipped (private video)"));
+    } else if let Some(text) = &a.comment {
         match yt.comment(ch["channel_id"].as_str().unwrap_or(""), &vid, text) {
             Ok(id) => {
                 result.insert("comment_id".into(), json!(id));
@@ -289,6 +301,14 @@ fn run(cli: Cli) -> Result<Value> {
             let yt = signed_in(&p.profile)?;
             yt.set_privacy(&video_id, privacy.as_str())?;
             Ok(Value::Object(yt.video_status(&video_id)?))
+        }
+        Cmd::Comment { p, video_id, text } => {
+            let yt = signed_in(&p.profile)?;
+            let mut ch = yt.check_channel(None)?;
+            let id = yt.comment(ch["channel_id"].as_str().unwrap_or(""), &video_id, &text)?;
+            ch.insert("video_id".into(), json!(video_id));
+            ch.insert("comment_id".into(), json!(id));
+            Ok(Value::Object(ch))
         }
     }
 }

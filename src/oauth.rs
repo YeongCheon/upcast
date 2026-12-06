@@ -136,7 +136,9 @@ pub fn login(http: &reqwest::blocking::Client, client: &Client, profile: &str) -
     log(&format!(
         "브라우저가 열리지 않으면 이 주소를 여세요:\n{url}"
     ));
-    open_browser(&url);
+    if std::env::var_os("UPCAST_NO_BROWSER").is_none() {
+        open_browser(&url);
+    }
 
     let code = loop {
         let (mut stream, _) = listener.accept()?;
