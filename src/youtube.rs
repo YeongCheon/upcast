@@ -2,6 +2,7 @@
 use crate::body::video_urls;
 use crate::error::{CliError, Result};
 use crate::log;
+use crate::retry::{backoff, retryable};
 use reqwest::StatusCode;
 use reqwest::blocking::{Client, RequestBuilder, Response};
 use reqwest::header::{CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, LOCATION};
@@ -15,15 +16,10 @@ const API: &str = "https://www.googleapis.com/youtube/v3";
 const UPLOAD: &str = "https://www.googleapis.com/upload/youtube/v3";
 /// 256 KiB 의 배수여야 한다.
 const CHUNK: u64 = 8 * 1024 * 1024;
-const MAX_RETRIES: u32 = 10;
 
 pub struct YouTube {
     http: Client,
     token: String,
-}
-
-fn retryable(status: StatusCode) -> bool {
-    matches!(status.as_u16(), 500 | 502 | 503 | 504)
 }
 
 /// API 오류 응답에서 사람이 읽을 이유를 꺼낸다.
@@ -50,19 +46,6 @@ fn read_json(r: Response) -> Result<Value> {
         return Ok(Value::Null);
     }
     serde_json::from_str(&text).map_err(|e| CliError::api(format!("응답을 읽지 못했습니다: {e}")))
-}
-
-fn backoff(retry: u32, why: &str) -> Result<u32> {
-    let retry = retry + 1;
-    if retry > MAX_RETRIES {
-        return Err(CliError::api(format!("업로드 재시도 한도 초과 ({why})")));
-    }
-    let wait = f64::from(2u32.pow(retry.min(6))) + rand::random::<f64>();
-    log(&format!(
-        "{why} — {wait:.0}초 뒤 다시 시도 ({retry}/{MAX_RETRIES})"
-    ));
-    std::thread::sleep(Duration::from_secs_f64(wait));
-    Ok(retry)
 }
 
 pub fn mime_for(path: &Path) -> &'static str {

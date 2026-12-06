@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 use crate::error::{CliError, Result};
 use crate::log;
+use crate::retry::{backoff, retryable};
 use reqwest::StatusCode;
 use reqwest::blocking::{Client, RequestBuilder, Response};
 use reqwest::header::{CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE};
@@ -18,7 +19,6 @@ const MIB: u64 = 1024 * 1024;
 const SINGLE_MAX: u64 = 64 * MIB;
 /// 큰 파일의 청크 크기. 마지막 청크가 나머지를 흡수한다 (문서: 마지막 청크는 최대 128MB).
 const CHUNK: u64 = 10 * MIB;
-const MAX_RETRIES: u32 = 10;
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
 
 pub struct TikTok {
@@ -154,23 +154,6 @@ fn read_json(r: Response) -> Result<Value> {
         return Err(api_error(status, &text));
     }
     Ok(v)
-}
-
-fn retryable(status: StatusCode) -> bool {
-    status.is_server_error()
-}
-
-fn backoff(retry: u32, why: &str) -> Result<u32> {
-    let retry = retry + 1;
-    if retry > MAX_RETRIES {
-        return Err(CliError::api(format!("업로드 재시도 한도 초과 ({why})")));
-    }
-    let wait = f64::from(2u32.pow(retry.min(6))) + rand::random::<f64>();
-    log(&format!(
-        "{why} — {wait:.0}초 뒤 다시 시도 ({retry}/{MAX_RETRIES})"
-    ));
-    std::thread::sleep(Duration::from_secs_f64(wait));
-    Ok(retry)
 }
 
 impl TikTok {
