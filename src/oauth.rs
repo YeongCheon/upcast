@@ -5,6 +5,7 @@
 use crate::config::{self, Client};
 use crate::error::{CliError, Result};
 use crate::log;
+use crate::platform::Platform;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, Duration, NaiveDateTime, Utc};
@@ -30,6 +31,12 @@ pub struct Token {
     pub scopes: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_uri: Option<String>,
+    /// 플랫폼 쪽 계정 식별자 (예: TikTok open_id). 옛 토큰에는 없다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
+    /// 사용자에게 보여줄 계정 이름.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_name: Option<String>,
 }
 
 impl Token {
@@ -125,7 +132,7 @@ fn open_browser(url: &str) {
 
 /// 브라우저로 로그인해 새 토큰을 받고 저장한다.
 pub fn login(http: &reqwest::blocking::Client, client: &Client, profile: &str) -> Result<Token> {
-    let path = config::token_path(profile)?;
+    config::token_path(Platform::Youtube, profile)?; // 프로필 이름을 브라우저를 열기 전에 검사한다.
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let redirect = format!("http://127.0.0.1:{}/", listener.local_addr()?.port());
     let (verifier, challenge) = pkce_pair();
@@ -182,7 +189,7 @@ pub fn login(http: &reqwest::blocking::Client, client: &Client, profile: &str) -
     )
     .map_err(|e| CliError::auth(format!("토큰 교환 실패: {e}")))?;
     let token = to_token(resp, None, client);
-    save(&path, &token)?;
+    save_token(Platform::Youtube, profile, &token)?;
     Ok(token)
 }
 
@@ -221,22 +228,59 @@ fn to_token(r: TokenResponse, old_refresh: Option<String>, client: &Client) -> T
             .map(|s| s.split(' ').map(String::from).collect())
             .unwrap_or_else(|| SCOPES.map(String::from).to_vec()),
         token_uri: Some(client.token_uri.clone()),
+        account_id: None,
+        account_name: None,
     }
 }
 
-fn save(path: &std::path::Path, token: &Token) -> Result<()> {
+/// 저장된 토큰을 읽는다. 없으면 `None`. YouTube 는 새 경로에 없을 때 옛 경로(`tokens/{profile}.json`)도 본다.
+pub fn load_token(platform: Platform, profile: &str) -> Result<Option<Token>> {
+    let mut paths = vec![config::token_path(platform, profile)?];
+    if platform == Platform::Youtube {
+        paths.push(config::legacy_token_path(profile)?);
+    }
+    for path in paths {
+        match std::fs::read_to_string(&path) {
+            Ok(text) => {
+                let token = serde_json::from_str(&text).map_err(|e| {
+                    CliError::auth(format!(
+                        "토큰 파일을 읽지 못했습니다 ({}): {e}",
+                        path.display()
+                    ))
+                })?;
+                return Ok(Some(token));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(None)
+}
+
+/// 새 경로에 토큰을 쓴다. YouTube 면 옛 경로 파일은 지워 옮긴 것으로 친다.
+pub fn save_token(platform: Platform, profile: &str, token: &Token) -> Result<()> {
     config::write_private(
-        path,
+        &config::token_path(platform, profile)?,
         &serde_json::to_string_pretty(token).expect("token serializes"),
-    )
+    )?;
+    if platform == Platform::Youtube {
+        match std::fs::remove_file(config::legacy_token_path(profile)?) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(())
 }
 
 /// 저장된 토큰을 읽고, 만료됐으면 갱신해서 돌려준다.
 pub fn access_token(http: &reqwest::blocking::Client, profile: &str) -> Result<String> {
-    let path = config::token_path(profile)?;
+    config::token_path(Platform::Youtube, profile)?;
     let relogin = format!("로그인이 필요합니다: upcast auth --profile {profile}");
-    let text = std::fs::read_to_string(&path).map_err(|_| CliError::auth(relogin.clone()))?;
-    let token: Token = serde_json::from_str(&text).map_err(|_| CliError::auth(relogin.clone()))?;
+    let token = load_token(Platform::Youtube, profile)
+        .ok()
+        .flatten()
+        .ok_or_else(|| CliError::auth(relogin.clone()))?;
     if token.is_fresh(Utc::now()) {
         return Ok(token.token.expect("fresh token has access token"));
     }
@@ -256,7 +300,7 @@ pub fn access_token(http: &reqwest::blocking::Client, profile: &str) -> Result<S
     )
     .map_err(|e| CliError::auth(format!("{relogin} (토큰 갱신 실패: {e})")))?;
     let new = to_token(resp, Some(refresh), &client);
-    save(&path, &new)?;
+    save_token(Platform::Youtube, profile, &new)?;
     Ok(new.token.expect("new token has access token"))
 }
 
@@ -315,5 +359,74 @@ mod tests {
         assert!(!naive.is_fresh(Utc::now()));
         let none = Token { expiry: None, ..t };
         assert!(!none.is_fresh(Utc::now()));
+    }
+
+    /// `UPCAST_CONFIG_DIR` 은 프로세스 전역이라 이를 바꾸는 테스트끼리 직렬화한다.
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn with_config_dir(name: &str, f: impl FnOnce(&std::path::Path)) {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("upcast-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // SAFETY: ENV_LOCK 으로 직렬화되고, 이 환경 변수를 바꾸는 다른 테스트가 없다.
+        unsafe { std::env::set_var("UPCAST_CONFIG_DIR", &dir) };
+        f(&dir);
+        unsafe { std::env::remove_var("UPCAST_CONFIG_DIR") };
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    const LEGACY_TOKEN: &str = r#"{"token":"a","refresh_token":"r","token_uri":"https://oauth2.googleapis.com/token","client_id":"c","client_secret":"s","scopes":["x"],"expiry":"2030-01-01T00:00:00.123456Z"}"#;
+
+    #[test]
+    fn legacy_youtube_token_is_read_and_moved() {
+        with_config_dir("legacy", |dir| {
+            let legacy = dir.join("tokens").join("p.json");
+            std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+            std::fs::write(&legacy, LEGACY_TOKEN).unwrap();
+
+            let t = load_token(Platform::Youtube, "p").unwrap().unwrap();
+            assert_eq!(t.refresh_token.as_deref(), Some("r"));
+
+            save_token(Platform::Youtube, "p", &t).unwrap();
+            let new = dir.join("tokens").join("youtube").join("p.json");
+            assert!(new.exists());
+            assert!(!legacy.exists());
+            let again = load_token(Platform::Youtube, "p").unwrap().unwrap();
+            assert_eq!(again.refresh_token.as_deref(), Some("r"));
+        });
+    }
+
+    #[test]
+    fn tiktok_has_no_legacy_fallback() {
+        with_config_dir("nolegacy", |dir| {
+            let legacy = dir.join("tokens").join("p.json");
+            std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+            std::fs::write(&legacy, LEGACY_TOKEN).unwrap();
+            assert!(load_token(Platform::Tiktok, "p").unwrap().is_none());
+        });
+    }
+
+    #[test]
+    fn token_account_fields_roundtrip() {
+        let t: Token = serde_json::from_str(LEGACY_TOKEN).unwrap();
+        assert_eq!(t.account_id, None);
+        assert_eq!(t.account_name, None);
+        let t = Token {
+            account_id: Some("o1".into()),
+            account_name: Some("이름".into()),
+            ..t
+        };
+        let text = serde_json::to_string(&t).unwrap();
+        let back: Token = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.account_id.as_deref(), Some("o1"));
+        assert_eq!(back.account_name.as_deref(), Some("이름"));
+        let none = serde_json::to_string(&Token {
+            account_id: None,
+            account_name: None,
+            ..t
+        })
+        .unwrap();
+        assert!(!none.contains("account_id") && !none.contains("account_name"));
     }
 }

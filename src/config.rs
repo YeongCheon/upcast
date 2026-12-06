@@ -2,6 +2,7 @@
 //!
 //! 기본 위치는 `~/.config/upcast`, `UPCAST_CONFIG_DIR` 로 바꿀 수 있다.
 use crate::error::{CliError, Result};
+use crate::platform::Platform;
 use serde::Deserialize;
 use std::fs;
 use std::io::Write;
@@ -35,12 +36,27 @@ pub fn valid_profile(profile: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
-pub fn token_path(profile: &str) -> Result<PathBuf> {
-    if !valid_profile(profile) {
-        return Err(CliError::usage(format!(
-            "프로필 이름은 영문·숫자·-·_ 만 쓸 수 있습니다: {profile:?}"
-        )));
+fn check_profile(profile: &str) -> Result<()> {
+    if valid_profile(profile) {
+        return Ok(());
     }
+    Err(CliError::usage(format!(
+        "프로필 이름은 영문·숫자·-·_ 만 쓸 수 있습니다: {profile:?}"
+    )))
+}
+
+/// 플랫폼별 토큰 파일: `tokens/{platform}/{profile}.json`.
+pub fn token_path(platform: Platform, profile: &str) -> Result<PathBuf> {
+    check_profile(profile)?;
+    Ok(config_dir()
+        .join("tokens")
+        .join(platform.as_str())
+        .join(format!("{profile}.json")))
+}
+
+/// 플랫폼 구분이 없던 시절의 YouTube 토큰 경로: `tokens/{profile}.json`.
+pub fn legacy_token_path(profile: &str) -> Result<PathBuf> {
+    check_profile(profile)?;
     Ok(config_dir().join("tokens").join(format!("{profile}.json")))
 }
 
@@ -148,6 +164,13 @@ mod tests {
         assert!(!valid_profile(""));
         assert!(!valid_profile("../x"));
         assert!(!valid_profile("a b"));
+    }
+
+    #[test]
+    fn token_path_rejects_bad_profile() {
+        assert!(token_path(Platform::Youtube, "../x").is_err());
+        assert!(token_path(Platform::Tiktok, "").is_err());
+        assert!(legacy_token_path("../x").is_err());
     }
 
     #[test]
