@@ -1,6 +1,6 @@
 //! 틱톡 게시 직전의 대화형 확인. 계정 표시, 영상 미리보기, 공개 범위 선택(기본값 없음), 상호작용·광고 콘텐츠 설정,
 //! 음악 사용 동의 안내, 처리 시간 안내, 명시적 확인을 거친다 (TikTok Content Sharing Guidelines).
-//! 로케일이 한국어가 아니면 영어로 보여 준다(틱톡 심사자가 읽을 수 있게).
+//! 기본은 영어이고 `UPCAST_LANG=ko` 면 한국어로 보여 준다(틱톡 심사자가 읽을 수 있게).
 use crate::lang::Lang;
 use crate::tiktok::{CreatorInfo, PostSettings};
 use std::io::{BufRead, Write};
