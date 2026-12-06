@@ -68,15 +68,37 @@ struct ClientFile {
     web: Option<Client>,
 }
 
+/// 배포 바이너리는 빌드할 때 넣은 Upcast 공식 클라이언트를 쓴다.
+/// 데스크톱(installed) 클라이언트의 secret은 Google도 비밀로 보지 않는다.
+const BUILTIN_CLIENT_ID: Option<&str> = option_env!("UPCAST_CLIENT_ID");
+const BUILTIN_CLIENT_SECRET: Option<&str> = option_env!("UPCAST_CLIENT_SECRET");
+
+/// `client.json`이 있으면 그것을, 없으면 내장 클라이언트를 쓴다.
 pub fn load_client() -> Result<Client> {
     let path = config_dir().join("client.json");
-    let text = fs::read_to_string(&path).map_err(|_| {
-        CliError::usage(format!(
-            "OAuth 클라이언트 파일이 없습니다: {}",
-            path.display()
-        ))
-    })?;
-    parse_client(&text).map_err(|e| CliError::usage(format!("{}: {e}", path.display())))
+    match fs::read_to_string(&path) {
+        Ok(text) => {
+            parse_client(&text).map_err(|e| CliError::usage(format!("{}: {e}", path.display())))
+        }
+        Err(_) => builtin_client().ok_or_else(|| {
+            CliError::usage(format!(
+                "OAuth 클라이언트가 없습니다. 이 빌드에는 내장 클라이언트가 없으니 {} 에 client.json 을 두세요",
+                path.display()
+            ))
+        }),
+    }
+}
+
+fn builtin_client() -> Option<Client> {
+    match (BUILTIN_CLIENT_ID, BUILTIN_CLIENT_SECRET) {
+        (Some(id), Some(secret)) if !id.is_empty() && !secret.is_empty() => Some(Client {
+            client_id: id.into(),
+            client_secret: secret.into(),
+            auth_uri: default_auth_uri(),
+            token_uri: default_token_uri(),
+        }),
+        _ => None,
+    }
 }
 
 pub fn parse_client(text: &str) -> std::result::Result<Client, String> {
