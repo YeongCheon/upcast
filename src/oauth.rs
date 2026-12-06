@@ -137,9 +137,16 @@ pub fn wait_for_callback(
             continue;
         }
         let result = parse(&line);
+        let lang = crate::lang::Lang::detect();
         let msg = match &result {
-            Ok(_) => "Upcast 로그인이 끝났습니다. 이 창을 닫고 터미널로 돌아가세요.",
-            Err(_) => "Upcast 로그인에 실패했습니다. 터미널을 확인하세요.",
+            Ok(_) => lang.pick(
+                "Upcast 로그인이 끝났습니다. 이 창을 닫고 터미널로 돌아가세요.",
+                "Upcast login complete. You can close this window and return to the terminal.",
+            ),
+            Err(_) => lang.pick(
+                "Upcast 로그인에 실패했습니다. 터미널을 확인하세요.",
+                "Upcast login failed. Check the terminal.",
+            ),
         };
         let html = format!(
             "<!doctype html><meta charset=utf-8><title>Upcast</title><p style=\"font:16px system-ui;margin:3rem\">{msg}</p>"

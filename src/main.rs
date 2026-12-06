@@ -7,6 +7,7 @@ mod body;
 mod config;
 mod confirm;
 mod error;
+mod lang;
 mod oauth;
 mod platform;
 mod probe;
@@ -449,6 +450,7 @@ fn publish(a: &PublishArgs) -> Result<(Value, i32)> {
                 Box::new(std::io::stdin().lock()),
                 Box::new(std::io::stderr()),
                 std::io::stdin().is_terminal(),
+                lang::Lang::detect(),
             )),
         })
         .collect();

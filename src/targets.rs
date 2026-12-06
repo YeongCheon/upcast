@@ -2,6 +2,7 @@
 use crate::body::{self, Meta};
 use crate::confirm::{self, Answer, Preset};
 use crate::error::{CliError, Result};
+use crate::lang::Lang;
 use crate::log;
 use crate::oauth;
 use crate::platform::Platform;
@@ -227,6 +228,7 @@ pub struct TikTokTarget {
     input: Box<dyn BufRead>,
     out: Box<dyn Write>,
     is_tty: bool,
+    lang: Lang,
     /// preflight 가 채운다: 계정 이름, 클라이언트, 사용자가 확정한 게시 설정
     ready: Option<(String, TikTok, PostSettings)>,
 }
@@ -237,9 +239,11 @@ impl TikTokTarget {
         input: Box<dyn BufRead>,
         out: Box<dyn Write>,
         is_tty: bool,
+        lang: Lang,
     ) -> Self {
         Self {
             http,
+            lang,
             input,
             out,
             is_tty,
@@ -327,13 +331,23 @@ impl Target for TikTokTarget {
             aigc: job.synthetic,
             cover_ms: tiktok_cover_ms(job)?,
             video_label: match job.duration_sec {
-                Some(d) => format!("{name} ({d:.0}초)"),
+                Some(d) => format!("{name} ({d:.0}{})", self.lang.pick("초", "s")),
                 None => name,
             },
         };
         confirm::check_preset(&info, &preset).map_err(CliError::usage)?;
 
-        match confirm::ask(&info, &preset, &mut *self.input, &mut *self.out)? {
+        let video = job.video.to_string_lossy().into_owned();
+        // 브라우저를 여는 함수가 파일도 기본 앱(플레이어)으로 연다.
+        let mut preview = || oauth::open_browser(&video);
+        match confirm::ask(
+            &info,
+            &preset,
+            self.lang,
+            &mut preview,
+            &mut *self.input,
+            &mut *self.out,
+        )? {
             Answer::Post(settings) => {
                 self.ready = Some((info.username, tt, settings));
                 Ok(Prepared::Ready)
@@ -348,7 +362,10 @@ impl Target for TikTokTarget {
             .as_ref()
             .ok_or_else(|| CliError::usage("사전 검사 없이 올릴 수 없습니다"))?;
         let publish_id = tt.publish(&job.video, settings)?;
-        log(&format!("틱톡 업로드 완료: {publish_id}"));
+        log(&match self.lang {
+            Lang::Ko => format!("틱톡 업로드 완료: {publish_id} — 게시 상태를 확인합니다…"),
+            Lang::En => format!("Uploaded to TikTok: {publish_id} — checking post status…"),
+        });
         let status = tt.wait_status(&publish_id, TIKTOK_STATUS_WAIT);
         tiktok_result(&publish_id, username, status)
     }
@@ -376,6 +393,7 @@ mod tests {
             Box::new(Cursor::new(Vec::new())),
             Box::new(Vec::new()),
             false,
+            Lang::Ko,
         );
         let err = t
             .preflight(&Job::default())

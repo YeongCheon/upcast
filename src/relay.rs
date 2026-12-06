@@ -4,6 +4,7 @@
 //! `http://127.0.0.1:{port}/?h=..&state=..` 로 돌려보내고 → CLI 가 `h` 와 PKCE verifier 로 `{base}/redeem` 에서 토큰을 받는다.
 use crate::config;
 use crate::error::{CliError, Result};
+use crate::lang::Lang;
 use crate::log;
 use crate::oauth::{self, Token};
 use crate::platform::Platform;
@@ -119,10 +120,20 @@ pub fn login(http: &reqwest::blocking::Client, platform: Platform, profile: &str
     let state = URL_SAFE_NO_PAD.encode(rand::random::<[u8; 16]>());
     let url = start_url(&base, platform, port, &challenge, &state);
 
-    log("브라우저에서 TikTok 계정으로 로그인하세요…");
-    log(&format!(
-        "브라우저가 열리지 않으면 이 주소를 여세요:\n{url}"
-    ));
+    match Lang::detect() {
+        Lang::Ko => {
+            log("브라우저에서 TikTok 계정으로 로그인하세요…");
+            log(&format!(
+                "브라우저가 열리지 않으면 이 주소를 여세요:\n{url}"
+            ));
+        }
+        Lang::En => {
+            log("Log in with your TikTok account in the browser…");
+            log(&format!(
+                "If the browser does not open, open this URL:\n{url}"
+            ));
+        }
+    }
     if std::env::var_os("UPCAST_NO_BROWSER").is_none() {
         oauth::open_browser(&url);
     }
