@@ -1,5 +1,4 @@
-//! 업로드 대상 플랫폼. 나중 작업(토큰 경로, 중계 로그인, publish 명령)이 쓴다.
-#![allow(dead_code)] // 후속 작업에서 사용된다.
+//! 업로드 대상 플랫폼.
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, clap::ValueEnum)]
 pub enum Platform {
@@ -8,6 +7,7 @@ pub enum Platform {
 }
 
 impl Platform {
+    #[allow(dead_code)] // `parse_list` 와 함께 publish 명령(후속 작업)에서 쓴다.
     pub const ALL: [Platform; 2] = [Platform::Youtube, Platform::Tiktok];
 
     pub fn as_str(self) -> &'static str {
@@ -19,6 +19,7 @@ impl Platform {
 }
 
 /// 쉼표로 구분된 플랫폼 목록을 읽는다. 공백은 무시하고, 중복은 빼고, 순서는 `Platform::ALL` 을 따른다.
+#[allow(dead_code)] // publish 명령(후속 작업)에서 쓴다.
 pub fn parse_list(s: &str) -> Result<Vec<Platform>, String> {
     let names: Vec<&str> = s
         .split(',')

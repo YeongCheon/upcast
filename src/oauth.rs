@@ -119,7 +119,41 @@ pub fn parse_callback(
         .ok_or_else(|| "code 가 없습니다".into())
 }
 
-fn open_browser(url: &str) {
+/// 루프백 수신기: 브라우저가 돌아오는 요청 하나를 받아 `parse` 로 값을 꺼내고, 완료 안내 페이지를 돌려준다.
+/// favicon 같은 다른 요청은 404 로 무시한다.
+pub fn wait_for_callback(
+    listener: TcpListener,
+    parse: impl Fn(&str) -> std::result::Result<String, String>,
+) -> Result<String> {
+    loop {
+        let (mut stream, _) = listener.accept()?;
+        stream
+            .set_read_timeout(Some(StdDuration::from_secs(10)))
+            .ok();
+        let mut line = String::new();
+        BufReader::new(&stream).read_line(&mut line)?;
+        if !line.starts_with("GET /?") {
+            let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
+            continue;
+        }
+        let result = parse(&line);
+        let msg = match &result {
+            Ok(_) => "Upcast 로그인이 끝났습니다. 이 창을 닫고 터미널로 돌아가세요.",
+            Err(_) => "Upcast 로그인에 실패했습니다. 터미널을 확인하세요.",
+        };
+        let html = format!(
+            "<!doctype html><meta charset=utf-8><title>Upcast</title><p style=\"font:16px system-ui;margin:3rem\">{msg}</p>"
+        );
+        let _ = write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}",
+            html.len()
+        );
+        return result.map_err(CliError::auth);
+    }
+}
+
+pub fn open_browser(url: &str) {
     let cmd = if cfg!(target_os = "macos") {
         "open"
     } else if cfg!(windows) {
@@ -147,33 +181,7 @@ pub fn login(http: &reqwest::blocking::Client, client: &Client, profile: &str) -
         open_browser(&url);
     }
 
-    let code = loop {
-        let (mut stream, _) = listener.accept()?;
-        stream
-            .set_read_timeout(Some(StdDuration::from_secs(10)))
-            .ok();
-        let mut line = String::new();
-        BufReader::new(&stream).read_line(&mut line)?;
-        if !line.starts_with("GET /?") {
-            // favicon 같은 다른 요청은 무시
-            let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
-            continue;
-        }
-        let result = parse_callback(&line, &state);
-        let msg = match &result {
-            Ok(_) => "Upcast 로그인이 끝났습니다. 이 창을 닫고 터미널로 돌아가세요.",
-            Err(_) => "Upcast 로그인에 실패했습니다. 터미널을 확인하세요.",
-        };
-        let html = format!(
-            "<!doctype html><meta charset=utf-8><title>Upcast</title><p style=\"font:16px system-ui;margin:3rem\">{msg}</p>"
-        );
-        let _ = write!(
-            stream,
-            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}",
-            html.len()
-        );
-        break result.map_err(CliError::auth)?;
-    };
+    let code = wait_for_callback(listener, |line| parse_callback(line, &state))?;
 
     let resp = token_request(
         http,

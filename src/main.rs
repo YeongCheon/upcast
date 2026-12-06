@@ -8,6 +8,7 @@ mod error;
 mod oauth;
 mod platform;
 mod probe;
+mod relay;
 mod retry;
 mod tiktok;
 mod youtube;
@@ -15,10 +16,12 @@ mod youtube;
 use body::Meta;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use error::{CliError, Result};
+use platform::Platform;
 use serde_json::{Map, Value, json};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
+use tiktok::TikTok;
 use youtube::YouTube;
 
 pub fn log(msg: &str) {
@@ -37,6 +40,15 @@ struct Profile {
     /// 채널별 로그인 이름 (예: minsim)
     #[arg(long)]
     profile: String,
+}
+
+#[derive(Args)]
+struct PlatformProfile {
+    #[command(flatten)]
+    p: Profile,
+    /// 로그인할 플랫폼
+    #[arg(long, value_enum, default_value = "youtube")]
+    platform: Platform,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -59,9 +71,9 @@ impl Privacy {
 #[derive(Subcommand)]
 enum Cmd {
     /// 브라우저로 로그인하고 채널을 고른다
-    Auth(Profile),
+    Auth(PlatformProfile),
     /// 로그인된 채널을 보여 준다
-    Whoami(Profile),
+    Whoami(PlatformProfile),
     /// 영상을 올린다
     Upload(Box<UploadArgs>),
     /// 영상 상태를 본다
@@ -149,6 +161,23 @@ fn signed_in(profile: &str) -> Result<YouTube> {
     let http = http()?;
     let token = oauth::access_token(&http, profile)?;
     Ok(YouTube::new(http, token))
+}
+
+/// 로그인된 틱톡 계정. username 은 `user.info.basic` 만으로는 비어 있어서 creator_info 에서 가져온다.
+fn tiktok_identity(profile: &str, tt: &TikTok) -> Result<Value> {
+    let mut info = tt.user_info()?;
+    let creator = tt.creator_info()?;
+    let display_name = match info.remove("display_name") {
+        Some(Value::String(s)) if !s.is_empty() => s,
+        _ => creator.nickname,
+    };
+    Ok(json!({
+        "platform": Platform::Tiktok.as_str(),
+        "profile": profile,
+        "open_id": info.remove("open_id").unwrap_or(Value::Null),
+        "username": creator.username,
+        "display_name": display_name,
+    }))
 }
 
 fn with_profile(profile: &str, mut m: Map<String, Value>) -> Value {
@@ -263,7 +292,9 @@ fn upload(a: &UploadArgs) -> Result<Value> {
     let is_private = result["privacy"].as_str() == Some("private");
     if let (Some(_), true) = (&a.comment, is_private) {
         // YouTube는 비공개 영상에 댓글을 받지 않는다 (403)
-        log("경고: 비공개 영상에는 댓글을 달 수 없어 건너뜁니다. 공개 범위를 바꾼 뒤 `upcast comment`로 다세요.");
+        log(
+            "경고: 비공개 영상에는 댓글을 달 수 없어 건너뜁니다. 공개 범위를 바꾼 뒤 `upcast comment`로 다세요.",
+        );
         result.insert("comment".into(), json!("skipped (private video)"));
     } else if let Some(text) = &a.comment {
         match yt.comment(ch["channel_id"].as_str().unwrap_or(""), &vid, text) {
@@ -281,17 +312,33 @@ fn upload(a: &UploadArgs) -> Result<Value> {
 
 fn run(cli: Cli) -> Result<Value> {
     match cli.cmd {
-        Cmd::Auth(p) => {
+        Cmd::Auth(a) => {
             let http = http()?;
-            let client = config::load_client()?;
-            let token = oauth::login(&http, &client, &p.profile)?;
-            let yt = YouTube::new(http, token.token.unwrap_or_default());
-            Ok(with_profile(&p.profile, yt.my_channel()?))
+            match a.platform {
+                Platform::Youtube => {
+                    let client = config::load_client()?;
+                    let token = oauth::login(&http, &client, &a.p.profile)?;
+                    let yt = YouTube::new(http, token.token.unwrap_or_default());
+                    Ok(with_profile(&a.p.profile, yt.my_channel()?))
+                }
+                Platform::Tiktok => {
+                    let token = relay::login(&http, a.platform, &a.p.profile)?;
+                    let tt = TikTok::new(http, token.token.unwrap_or_default());
+                    tiktok_identity(&a.p.profile, &tt)
+                }
+            }
         }
-        Cmd::Whoami(p) => Ok(with_profile(
-            &p.profile,
-            signed_in(&p.profile)?.my_channel()?,
-        )),
+        Cmd::Whoami(a) => match a.platform {
+            Platform::Youtube => Ok(with_profile(
+                &a.p.profile,
+                signed_in(&a.p.profile)?.my_channel()?,
+            )),
+            Platform::Tiktok => {
+                let http = http()?;
+                let token = relay::access_token(&http, a.platform, &a.p.profile)?;
+                tiktok_identity(&a.p.profile, &TikTok::new(http, token))
+            }
+        },
         Cmd::Upload(a) => upload(&a),
         Cmd::Status { p, video_id } => Ok(Value::Object(
             signed_in(&p.profile)?.video_status(&video_id)?,
