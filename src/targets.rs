@@ -292,11 +292,7 @@ impl Target for TikTokTarget {
         let token = relay::access_token(&self.http, Platform::Tiktok, &job.profile)?;
         let tt = TikTok::new(self.http.clone(), token);
         let info = tt.creator_info()?;
-        log(&format!(
-            "틱톡 계정: {} (@{})",
-            confirm::sanitize(&info.nickname),
-            confirm::sanitize(&info.username)
-        ));
+        // 계정 이름은 확인 질문(confirm::ask)이 맨 앞에 보여 준다.
 
         if let Some(expect) = &job.expect_tiktok
             && expect.trim_start_matches('@') != info.username

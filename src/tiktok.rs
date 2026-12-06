@@ -121,6 +121,11 @@ pub fn api_error(status: StatusCode, body: &str) -> CliError {
     .replace("  ", " ");
     if matches!(code, "access_token_invalid" | "scope_not_authorized") {
         CliError::auth(format!("{msg} — 다시 로그인하세요"))
+    } else if code == "unaudited_client_can_only_post_to_private_accounts" {
+        // 심사 전 앱은 비공개 계정에만 게시할 수 있다(나만 보기만으로는 부족).
+        CliError::api(format!(
+            "{msg} — 심사 전 앱이라 틱톡 계정을 비공개 계정으로 바꿔야 게시할 수 있습니다"
+        ))
     } else {
         CliError::api(msg)
     }
@@ -424,6 +429,16 @@ mod tests {
         );
         assert_eq!(e.code, crate::error::EXIT_API);
         assert!(e.msg.contains("LOG2") && e.msg.contains("spam_risk_too_many_posts"));
+    }
+
+    #[test]
+    fn api_error_private_account_hint() {
+        let e = api_error(
+            StatusCode::FORBIDDEN,
+            r#"{"error":{"code":"unaudited_client_can_only_post_to_private_accounts","message":"x","log_id":"LOG3"}}"#,
+        );
+        assert_eq!(e.code, crate::error::EXIT_API);
+        assert!(e.msg.contains("LOG3") && e.msg.contains("비공개 계정"));
     }
 
     #[test]
