@@ -8,6 +8,7 @@ mod error;
 mod oauth;
 mod platform;
 mod probe;
+mod tiktok;
 mod youtube;
 
 use body::Meta;
