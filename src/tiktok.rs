@@ -1,6 +1,4 @@
 //! TikTok Content Posting API (Direct Post) 호출. 필요한 엔드포인트만 직접 부른다.
-// 후속 작업(publish 명령)에서 사용되기 전까지 미사용 경고를 막는다.
-#![allow(dead_code)]
 use crate::error::{CliError, Result};
 use crate::log;
 use crate::retry::{backoff, retryable};

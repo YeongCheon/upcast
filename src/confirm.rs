@@ -1,7 +1,5 @@
 //! 틱톡 게시 직전의 대화형 확인. 계정 표시, 공개 범위 선택(기본값 없음), 상호작용·광고 콘텐츠 설정,
 //! 음악 사용 동의 안내, 명시적 확인을 거친다 (TikTok Content Posting 심사 요건).
-// 후속 작업(publish 명령)에서 사용되기 전까지 미사용 경고를 막는다.
-#![allow(dead_code)]
 use crate::tiktok::{CreatorInfo, PostSettings};
 use std::io::{BufRead, Write};
 

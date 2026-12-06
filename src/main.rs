@@ -1,7 +1,8 @@
-//! Upcast — 명령줄에서 내 YouTube 채널에 영상을 올린다 (YouTube Data API v3).
+//! Upcast — 명령줄에서 내 YouTube 채널과 TikTok 계정에 영상을 올린다 (YouTube Data API v3, TikTok Content Posting API).
 //!
 //! 결과는 stdout 에 JSON 한 개, 진행 상황·경고는 stderr.
-//! 종료 코드: 0 성공, 2 입력 오류, 3 다시 로그인 필요, 4 API 오류, 5 채널 불일치.
+//! 종료 코드: 0 성공, 2 입력 오류, 3 다시 로그인 필요, 4 API 오류, 5 채널(계정) 불일치,
+//! 6 일부만 성공 (`publish` 에서 일부 플랫폼만 올라감).
 mod body;
 mod config;
 mod confirm;
@@ -9,8 +10,10 @@ mod error;
 mod oauth;
 mod platform;
 mod probe;
+mod publish;
 mod relay;
 mod retry;
+mod targets;
 mod tiktok;
 mod youtube;
 
@@ -18,10 +21,13 @@ use body::Meta;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use error::{CliError, Result};
 use platform::Platform;
+use publish::Job;
 use serde_json::{Map, Value, json};
+use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
+use targets::{TikTokTarget, YouTubeTarget};
 use tiktok::TikTok;
 use youtube::YouTube;
 
@@ -30,7 +36,7 @@ pub fn log(msg: &str) {
 }
 
 #[derive(Parser)]
-#[command(name = "upcast", version, about = "명령줄에서 내 YouTube 채널에 영상을 올린다", long_about = None)]
+#[command(name = "upcast", version, about = "명령줄에서 내 YouTube 채널과 TikTok 계정에 영상을 올린다 (종료 코드 6: 일부만 성공)", long_about = None)]
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
@@ -69,6 +75,25 @@ impl Privacy {
     }
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+enum TiktokPrivacy {
+    Public,
+    Private,
+    Friends,
+    Followers,
+}
+
+impl TiktokPrivacy {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Public => "public",
+            Self::Private => "private",
+            Self::Friends => "friends",
+            Self::Followers => "followers",
+        }
+    }
+}
+
 #[derive(Subcommand)]
 enum Cmd {
     /// 브라우저로 로그인하고 채널을 고른다
@@ -77,6 +102,8 @@ enum Cmd {
     Whoami(PlatformProfile),
     /// 영상을 올린다
     Upload(Box<UploadArgs>),
+    /// 여러 플랫폼(YouTube, TikTok)에 한 번에 올린다 (틱톡은 게시 직전에 터미널로 확인)
+    Publish(Box<PublishArgs>),
     /// 영상 상태를 본다
     Status {
         #[command(flatten)]
@@ -145,6 +172,52 @@ struct UploadArgs {
     #[arg(long)]
     no_notify: bool,
     /// 요청 내용만 출력
+    #[arg(long)]
+    dry_run: bool,
+}
+
+#[derive(Args)]
+struct PublishArgs {
+    #[command(flatten)]
+    p: Profile,
+    video: PathBuf,
+    /// 올릴 플랫폼, 쉼표로 구분 (youtube,tiktok). 생략하면 로그인된 플랫폼 전부
+    #[arg(long)]
+    to: Option<String>,
+    /// YouTube 제목
+    #[arg(long)]
+    title: Option<String>,
+    /// YouTube 설명이자 틱톡 캡션
+    #[arg(long, conflicts_with = "caption_file")]
+    caption: Option<String>,
+    #[arg(long)]
+    caption_file: Option<PathBuf>,
+    /// 모든 플랫폼의 기본 공개 범위 (틱톡은 unlisted 가 없어 --privacy-tiktok 필요)
+    #[arg(long, value_enum)]
+    privacy: Privacy,
+    #[arg(long, value_enum)]
+    privacy_youtube: Option<Privacy>,
+    #[arg(long, value_enum)]
+    privacy_tiktok: Option<TiktokPrivacy>,
+    /// YouTube 태그, 쉼표로 구분
+    #[arg(long)]
+    tags: Option<String>,
+    /// YouTube 썸네일
+    #[arg(long)]
+    thumbnail: Option<PathBuf>,
+    /// 틱톡 커버로 쓸 영상 위치 (초)
+    #[arg(long)]
+    cover_time: Option<f64>,
+    /// 변경되거나 합성된 콘텐츠로 표시 (YouTube 합성 미디어, 틱톡 AI 생성 콘텐츠)
+    #[arg(long)]
+    synthetic: bool,
+    /// 이 채널 ID가 아니면 올리지 않는다 (YouTube)
+    #[arg(long)]
+    expect_channel: Option<String>,
+    /// 이 틱톡 계정(@username)이 아니면 올리지 않는다
+    #[arg(long)]
+    expect_tiktok: Option<String>,
+    /// 사전 검사·질문 없이 각 대상의 요청 내용만 출력
     #[arg(long)]
     dry_run: bool,
 }
@@ -246,49 +319,16 @@ fn upload(a: &UploadArgs) -> Result<Value> {
         ch["channel_id"].as_str().unwrap_or("")
     ));
 
-    let resp = yt.upload_video(&video, &req, !a.no_notify)?;
-    let vid = resp["id"]
-        .as_str()
-        .ok_or_else(|| CliError::api("업로드 응답에 영상 ID가 없습니다"))?
-        .to_string();
-    log(&format!("업로드 완료: {vid}"));
-
     let mut result = ch.clone();
-    result.insert("video_id".into(), json!(vid));
-    result.extend(body::video_urls(&vid));
-    result.insert("privacy".into(), resp["status"]["privacyStatus"].clone());
-    result.insert(
-        "publish_at".into(),
-        resp["status"]
-            .get("publishAt")
-            .cloned()
-            .unwrap_or(Value::Null),
-    );
-    result.insert(
-        "synthetic".into(),
-        resp["status"]
-            .get("containsSyntheticMedia")
-            .cloned()
-            .unwrap_or(Value::Null),
-    );
-
-    if let Some(t) = &thumb {
-        log("처리가 끝나길 기다린 뒤 썸네일을 넣습니다…");
-        let state = yt.wait_processed(&vid, Duration::from_secs(a.thumbnail_wait));
-        // 썸네일 실패는 업로드 실패가 아니다
-        match yt.set_thumbnail(&vid, t) {
-            Ok(()) => {
-                result.insert("thumbnail".into(), json!("set"));
-            }
-            Err(e) => {
-                log(&format!("경고: 썸네일 설정 실패 — {e}"));
-                result.insert(
-                    "thumbnail".into(),
-                    json!(format!("error (processing={state}): {e}")),
-                );
-            }
-        }
-    }
+    result.extend(targets::youtube_upload(
+        &yt,
+        &video,
+        &req,
+        thumb.as_deref(),
+        !a.no_notify,
+        Duration::from_secs(a.thumbnail_wait),
+    )?);
+    let vid = result["video_id"].as_str().unwrap_or_default().to_string();
 
     let is_private = result["privacy"].as_str() == Some("private");
     if let (Some(_), true) = (&a.comment, is_private) {
@@ -311,8 +351,108 @@ fn upload(a: &UploadArgs) -> Result<Value> {
     Ok(Value::Object(result))
 }
 
-fn run(cli: Cli) -> Result<Value> {
+fn publish(a: &PublishArgs) -> Result<(Value, i32)> {
+    let video = config::expand_home(&a.video);
+    if !video.is_file() {
+        return Err(CliError::usage(format!(
+            "영상 파일이 없습니다: {}",
+            video.display()
+        )));
+    }
+    let platforms = match &a.to {
+        Some(list) => platform::parse_list(list).map_err(CliError::usage)?,
+        None => {
+            let mut logged_in = Vec::new();
+            for p in Platform::ALL {
+                if oauth::load_token(p, &a.p.profile)?.is_some() {
+                    logged_in.push(p);
+                }
+            }
+            if logged_in.is_empty() {
+                return Err(CliError::usage(format!(
+                    "로그인된 플랫폼이 없습니다. `upcast auth --profile {} --platform youtube|tiktok` 로 먼저 로그인하세요",
+                    a.p.profile
+                )));
+            }
+            logged_in
+        }
+    };
+    if !platforms.contains(&Platform::Youtube) {
+        for (given, flag) in [
+            (a.title.is_some(), "--title"),
+            (a.tags.is_some(), "--tags"),
+            (a.thumbnail.is_some(), "--thumbnail"),
+        ] {
+            if given {
+                log(&format!(
+                    "경고: YouTube 에 올리지 않아 {flag} 는 무시합니다"
+                ));
+            }
+        }
+    }
+    let caption = match &a.caption_file {
+        Some(f) => std::fs::read_to_string(config::expand_home(f))?
+            .trim()
+            .to_string(),
+        None => a.caption.clone().unwrap_or_default(),
+    };
+    let probed = probe::probe(&video);
+    if platforms.contains(&Platform::Youtube)
+        && let Some((w, h, d)) = probed
+    {
+        for warn in body::shorts_warnings(w, h, d) {
+            log(&format!("경고: {warn}"));
+        }
+    }
+    let job = Job {
+        profile: a.p.profile.clone(),
+        video,
+        title: a.title.clone(),
+        caption,
+        privacy: a.privacy.as_str().into(),
+        privacy_youtube: a.privacy_youtube.map(|p| p.as_str().into()),
+        privacy_tiktok: a.privacy_tiktok.map(|p| p.as_str().into()),
+        tags: body::parse_tags(a.tags.as_deref()),
+        thumbnail: a.thumbnail.as_deref().map(config::expand_home),
+        cover_sec: a.cover_time,
+        synthetic: a.synthetic,
+        expect_channel: a.expect_channel.clone(),
+        expect_tiktok: a.expect_tiktok.clone(),
+        duration_sec: probed.map(|(_, _, d)| d),
+    };
+
+    if a.dry_run {
+        return Ok((targets::dry_run(&job, &platforms)?, 0));
+    }
+
+    let http = http()?;
+    let targets: Vec<Box<dyn publish::Target>> = platforms
+        .iter()
+        .map(|p| match p {
+            Platform::Youtube => {
+                Box::new(YouTubeTarget::new(http.clone())) as Box<dyn publish::Target>
+            }
+            Platform::Tiktok => Box::new(TikTokTarget::new(
+                http.clone(),
+                Box::new(std::io::stdin().lock()),
+                Box::new(std::io::stderr()),
+                std::io::stdin().is_terminal(),
+            )),
+        })
+        .collect();
+    publish::run(targets, &job)
+}
+
+fn run(cli: Cli) -> Result<(Value, i32)> {
     match cli.cmd {
+        Cmd::Publish(a) => publish(&a),
+        cmd => run_single(cmd).map(|v| (v, 0)),
+    }
+}
+
+fn run_single(cmd: Cmd) -> Result<Value> {
+    match cmd {
+        Cmd::Publish(_) => unreachable!("run 이 먼저 처리한다"),
         Cmd::Auth(a) => {
             let http = http()?;
             match a.platform {
@@ -366,16 +506,56 @@ fn run(cli: Cli) -> Result<Value> {
 
 fn main() -> ExitCode {
     match run(Cli::parse()) {
-        Ok(v) => {
+        Ok((v, code)) => {
             println!(
                 "{}",
                 serde_json::to_string_pretty(&v).expect("json serializes")
             );
-            ExitCode::SUCCESS
+            ExitCode::from(u8::try_from(code).unwrap_or(1))
         }
         Err(e) => {
             log(&format!("오류: {e}"));
             ExitCode::from(u8::try_from(e.code).unwrap_or(1))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn publish_requires_privacy() {
+        assert!(Cli::try_parse_from(["upcast", "publish", "a.mp4", "--profile", "p"]).is_err());
+        assert!(
+            Cli::try_parse_from([
+                "upcast",
+                "publish",
+                "a.mp4",
+                "--profile",
+                "p",
+                "--privacy",
+                "private"
+            ])
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn upload_args_unchanged() {
+        let cli = Cli::try_parse_from([
+            "upcast",
+            "upload",
+            "a.mp4",
+            "--profile",
+            "p",
+            "--title",
+            "t",
+        ])
+        .expect("기존 upload 최소 인자");
+        let Cmd::Upload(a) = cli.cmd else {
+            panic!("Upload 여야 함")
+        };
+        assert_eq!(a.privacy.as_str(), "private");
     }
 }

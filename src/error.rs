@@ -5,7 +5,6 @@ pub const EXIT_USAGE: i32 = 2;
 pub const EXIT_AUTH: i32 = 3;
 pub const EXIT_API: i32 = 4;
 pub const EXIT_CHANNEL: i32 = 5;
-#[allow(dead_code)] // 후속 작업(publish)에서 사용된다.
 pub const EXIT_PARTIAL: i32 = 6;
 
 #[derive(Debug)]

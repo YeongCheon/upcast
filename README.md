@@ -1,6 +1,6 @@
 # Upcast
 
-Publish videos to your own YouTube channel from the command line.
+Publish videos to your own YouTube channel and TikTok account from the command line.
 Upcast uploads a video file with its title, description, tags, thumbnail and publishing schedule, then can check processing status, change privacy and post a first comment — so a video can go from a render folder to YouTube without opening a browser.
 
 - Homepage: <https://upcast.enviest.com>
@@ -52,6 +52,13 @@ upcast upload video.mp4 --profile mychannel \
   --privacy private --publish-at 2026-12-07T21:00:00+09:00 \
   --expect-channel UCxxxxxxxxxxxxxxxxxxxxxx
 
+upcast auth   --profile mychannel --platform tiktok   # once: sign in to TikTok in the browser
+
+# one command, several platforms (--to defaults to every platform you are signed in to)
+upcast publish video.mp4 --profile mychannel --to youtube,tiktok \
+  --title "Title" --caption-file caption.txt --tags "tag1,tag2" \
+  --privacy private --privacy-tiktok private
+
 upcast status VIDEO_ID --profile mychannel
 upcast set-privacy VIDEO_ID public --profile mychannel
 upcast comment VIDEO_ID "First comment" --profile mychannel
@@ -67,6 +74,18 @@ upcast comment VIDEO_ID "First comment" --profile mychannel
 - `--dry-run` prints the request body only.
 - If `ffprobe` is installed, Upcast warns when a video will not be treated as a Short.
 
+### Publishing to YouTube and TikTok
+
+`upcast publish` uploads one video to every platform in `--to`, YouTube first, then TikTok.
+
+- `--privacy` is required (`--privacy-youtube` / `--privacy-tiktok` override it per platform; TikTok has no `unlisted`, so pass `--privacy-tiktok` when you use it). `--caption` / `--caption-file` is the YouTube description and the TikTok caption.
+- **Preflight first.** Every target is checked before anything is uploaded: input, sign-in, `--expect-channel` / `--expect-tiktok`, TikTok's allowed privacy levels and maximum duration. If any check fails, nothing is uploaded.
+- **TikTok needs a terminal confirmation for every post** (TikTok's Content Posting rules). Upcast shows the account, the caption and the privacy level, asks about comments, duets, stitches and commercial-content disclosure, and posts only after you answer `y`. Answering `n` (or closing stdin) skips TikTok and still publishes the other targets. Without a terminal, `publish` refuses TikTok; for unattended runs use `--to youtube`.
+- **TikTok posts are private until the app passes TikTok's audit.** Until then TikTok only allows `--privacy-tiktok private` (`SELF_ONLY`).
+- Upload failures on one platform do not stop the others. The JSON on stdout has one entry per platform under `results`, each with `ok` and either the details, an `error` and `exit_code`, or `"skipped": "declined"`.
+- `--synthetic` also sets TikTok's AI-generated content label. `--cover-time` picks the TikTok cover frame (seconds).
+- `--dry-run` prints each target's request without signing in or asking anything.
+
 ### Exit codes
 
 | Code | Meaning |
@@ -75,7 +94,10 @@ upcast comment VIDEO_ID "First comment" --profile mychannel
 | 2 | Invalid input |
 | 3 | Sign-in required (`upcast auth`) |
 | 4 | API error |
-| 5 | Channel mismatch |
+| 5 | Channel or TikTok account mismatch |
+| 6 | Partial success (`publish`): some platforms were published, some failed. Check `results` |
+
+For `publish`, when every platform fails the exit code is the first failure's code (3, 4, ...). A TikTok you decline at the confirmation is not a failure.
 
 ## Privacy
 
@@ -94,6 +116,11 @@ cargo clippy --all-targets
 | `src/body.rs` | Request body, tag and schedule validation (pure functions) |
 | `src/oauth.rs` | Loopback + PKCE sign-in, token storage and refresh |
 | `src/youtube.rs` | YouTube API calls, resumable upload (8 MiB chunks, retries on 5xx/network errors) |
+| `src/tiktok.rs` | TikTok Content Posting API: creator info, chunked upload, status polling |
+| `src/confirm.rs` | Interactive TikTok pre-post confirmation |
+| `src/relay.rs` | TikTok sign-in through the OAuth relay, token refresh |
+| `src/publish.rs` | `publish` flow: preflight all targets, publish in order, aggregate results and exit code |
+| `src/targets.rs` | YouTube and TikTok targets for `publish`, shared YouTube upload |
 | `src/config.rs` | Config folder, OAuth client (`client.json` or built-in), private file writes |
 | `src/probe.rs` | Read size and duration with ffprobe |
 
