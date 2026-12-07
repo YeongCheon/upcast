@@ -44,6 +44,7 @@ Release builds include Upcast's OAuth client. A build from source does not, so p
 ```sh
 upcast auth   --profile mychannel   # once: pick the Google account and channel in the browser
 upcast whoami --profile mychannel
+upcast profiles                     # every saved profile and the account behind it (no network)
 
 upcast upload video.mp4 --profile mychannel \
   --title "Title" --description-file desc.txt --tags "tag1,tag2" \
@@ -71,6 +72,7 @@ upcast comment VIDEO_ID "First comment" --profile mychannel
 - `--comment` is posted only for unlisted/public uploads; YouTube does not accept comments on private videos, so use `upcast comment` after changing privacy.
 - `--thumbnail` needs custom-thumbnail permission on the channel (a verified channel). The thumbnail is set after processing finishes (`--thumbnail-wait`, default 600 s); a failure is reported but does not fail the upload.
 - `--expect-channel` refuses to upload if the signed-in channel differs (exit code 5).
+- Several channels: one profile per channel (`upcast auth --profile <name>`). `upcast profiles` shows which channel each profile is signed in to; for tokens saved before v0.2.2 the channel shows as `null` until you run `upcast whoami --profile <name>` once.
 - `--dry-run` prints the request body only.
 - If `ffprobe` is installed, Upcast warns when a video will not be treated as a Short.
 
@@ -122,6 +124,7 @@ cargo clippy --all-targets
 | `src/relay.rs` | TikTok sign-in through the OAuth relay, token refresh |
 | `src/publish.rs` | `publish` flow: preflight all targets, publish in order, aggregate results and exit code |
 | `src/targets.rs` | YouTube and TikTok targets for `publish`, shared YouTube upload |
+| `src/profiles.rs` | `profiles`: list saved tokens per profile and platform |
 | `src/config.rs` | Config folder, OAuth client (`client.json` or built-in), private file writes |
 | `src/probe.rs` | Read size and duration with ffprobe |
 

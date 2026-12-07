@@ -11,6 +11,7 @@ mod lang;
 mod oauth;
 mod platform;
 mod probe;
+mod profiles;
 mod publish;
 mod relay;
 mod retry;
@@ -101,6 +102,8 @@ enum Cmd {
     Auth(PlatformProfile),
     /// 로그인된 채널을 보여 준다
     Whoami(PlatformProfile),
+    /// 저장된 프로필과 플랫폼별 계정을 보여 준다 (네트워크를 쓰지 않는다)
+    Profiles,
     /// 영상을 올린다
     Upload(Box<UploadArgs>),
     /// 여러 플랫폼(YouTube, TikTok)에 한 번에 올린다 (틱톡은 게시 직전에 터미널로 확인)
@@ -253,6 +256,19 @@ fn tiktok_identity(profile: &str, tt: &TikTok) -> Result<Value> {
         "username": creator.username,
         "display_name": display_name,
     }))
+}
+
+/// 로그인된 YouTube 채널. 채널 ID와 이름을 토큰에 적어 `upcast profiles` 에서 보이게 한다.
+fn youtube_identity(profile: &str, yt: &YouTube) -> Result<Value> {
+    let ch = yt.my_channel()?;
+    let text = |k: &str| ch.get(k).and_then(Value::as_str).map(str::to_string);
+    oauth::remember_account(
+        Platform::Youtube,
+        profile,
+        text("channel_id"),
+        text("channel_title"),
+    )?;
+    Ok(with_profile(profile, ch))
 }
 
 fn with_profile(profile: &str, mut m: Map<String, Value>) -> Value {
@@ -474,7 +490,7 @@ fn run_single(cmd: Cmd) -> Result<Value> {
                     let client = config::load_client()?;
                     let token = oauth::login(&http, &client, &a.p.profile)?;
                     let yt = YouTube::new(http, token.token.unwrap_or_default());
-                    Ok(with_profile(&a.p.profile, yt.my_channel()?))
+                    youtube_identity(&a.p.profile, &yt)
                 }
                 Platform::Tiktok => {
                     let token = relay::login(&http, a.platform, &a.p.profile)?;
@@ -484,16 +500,14 @@ fn run_single(cmd: Cmd) -> Result<Value> {
             }
         }
         Cmd::Whoami(a) => match a.platform {
-            Platform::Youtube => Ok(with_profile(
-                &a.p.profile,
-                signed_in(&a.p.profile)?.my_channel()?,
-            )),
+            Platform::Youtube => youtube_identity(&a.p.profile, &signed_in(&a.p.profile)?),
             Platform::Tiktok => {
                 let http = http()?;
                 let token = relay::access_token(&http, a.platform, &a.p.profile)?;
                 tiktok_identity(&a.p.profile, &TikTok::new(http, token))
             }
         },
+        Cmd::Profiles => Ok(profiles::list_default()),
         Cmd::Upload(a) => upload(&a),
         Cmd::Status { p, video_id } => Ok(Value::Object(
             signed_in(&p.profile)?.video_status(&video_id)?,

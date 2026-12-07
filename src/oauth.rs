@@ -314,9 +314,30 @@ pub fn access_token(http: &reqwest::blocking::Client, profile: &str) -> Result<S
         ],
     )
     .map_err(|e| CliError::auth(format!("{relogin} (토큰 갱신 실패: {e})")))?;
-    let new = to_token(resp, Some(refresh), &client);
+    let mut new = to_token(resp, Some(refresh), &client);
+    new.account_id = token.account_id;
+    new.account_name = token.account_name;
     save_token(Platform::Youtube, profile, &new)?;
     Ok(new.token.expect("new token has access token"))
+}
+
+/// 토큰 파일에 계정 ID와 이름을 적어 둔다 (`upcast profiles` 가 네트워크 없이 보여 준다).
+/// 이미 같으면 쓰지 않는다. 토큰이 없으면 아무것도 하지 않는다.
+pub fn remember_account(
+    platform: Platform,
+    profile: &str,
+    id: Option<String>,
+    name: Option<String>,
+) -> Result<()> {
+    let Some(mut token) = load_token(platform, profile)? else {
+        return Ok(());
+    };
+    if token.account_id == id && token.account_name == name {
+        return Ok(());
+    }
+    token.account_id = id;
+    token.account_name = name;
+    save_token(platform, profile, &token)
 }
 
 #[cfg(test)]
