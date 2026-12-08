@@ -1,0 +1,19 @@
+{
+  "name": "upcast",
+  "version": "0.2.3",
+  "description": "Upload and publish videos to your own YouTube channel and TikTok account with the upcast CLI",
+  "author": {
+    "name": "YeongCheon Kim"
+  },
+  "homepage": "https://upcast.enviest.com/",
+  "repository": "https://github.com/YeongCheon/upcast",
+  "license": "MIT",
+  "keywords": [
+    "youtube",
+    "tiktok",
+    "video",
+    "upload",
+    "cli"
+  ],
+  "icon": ".claude-plugin/icon.png"
+}

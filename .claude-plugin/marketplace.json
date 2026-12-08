@@ -1,0 +1,14 @@
+{
+  "name": "upcast",
+  "description": "Upcast: publish videos to your own YouTube channel and TikTok account from the command line",
+  "owner": {
+    "name": "YeongCheon Kim"
+  },
+  "plugins": [
+    {
+      "name": "upcast",
+      "source": "./",
+      "description": "Upload and publish videos to your own YouTube channel and TikTok account with the upcast CLI"
+    }
+  ]
+}

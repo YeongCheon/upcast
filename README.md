@@ -101,6 +101,25 @@ upcast comment VIDEO_ID "First comment" --profile mychannel
 
 For `publish`, when every platform fails the exit code is the first failure's code (3, 4, ...). A TikTok you decline at the confirmation is not a failure.
 
+## Use with AI agents
+
+This repository ships an agent skill ([`skills/upcast/SKILL.md`](skills/upcast/SKILL.md)) that teaches coding agents how to use Upcast safely: check the channel with `--expect-channel`, upload as private unless told otherwise, leave sign-in to you, and read the exit codes.
+
+Claude Code:
+
+```
+/plugin marketplace add YeongCheon/upcast
+/plugin install upcast@upcast
+```
+
+Codex, Cursor, Gemini CLI and other agents that read `SKILL.md`:
+
+```sh
+npx skills add YeongCheon/upcast
+```
+
+A shorter summary for agents is also at [upcast.enviest.com/llms.txt](https://upcast.enviest.com/llms.txt).
+
 ## Privacy
 
 Upcast runs entirely on your computer. Tokens stay in your home folder and API calls go directly from your computer to the YouTube Data API; no Google user data is sent to Enviest. Upcast requests `youtube.upload` (upload, thumbnails) and `youtube.force-ssl` (confirm channel, read status, change privacy, comment). You can revoke access at any time in your [Google Account permissions](https://myaccount.google.com/permissions). Upcast's use of information received from Google APIs adheres to the [Google API Services User Data Policy](https://developers.google.com/terms/api-services-user-data-policy), including the Limited Use requirements. By using Upcast you agree to the [YouTube Terms of Service](https://www.youtube.com/t/terms).
