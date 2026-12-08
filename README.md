@@ -6,7 +6,7 @@ Upcast uploads a video file with its title, description, tags, thumbnail and pub
 - Homepage: <https://upcast.enviest.com>
 - Privacy policy: <https://upcast.enviest.com/privacy/> · Terms: <https://upcast.enviest.com/terms/>
 
-> CLI messages are currently in Korean. Results are printed as JSON on stdout.
+> CLI messages (progress, warnings, errors, the browser sign-in page and the TikTok confirmation) are in English by default; set `UPCAST_LANG=ko` to get all of them in Korean. `--help` text is always English. Results are printed as JSON on stdout, and the JSON keys do not depend on the language.
 
 ## Install
 
@@ -82,7 +82,7 @@ upcast comment VIDEO_ID "First comment" --profile mychannel
 
 - `--privacy` is required when YouTube is a target (`--privacy-youtube` / `--privacy-tiktok` override it per platform; TikTok has no `unlisted`, so pass `--privacy-tiktok` when you use it). For `--to tiktok` it is optional. `--caption` / `--caption-file` is the YouTube description and the TikTok caption.
 - **Preflight first.** Every target is checked before anything is uploaded: input, sign-in, `--expect-channel` / `--expect-tiktok`, TikTok's allowed privacy levels and maximum duration. If any check fails, nothing is uploaded.
-- **TikTok needs a terminal confirmation for every post** (TikTok's Content Posting rules). Upcast shows the account, the video and the caption, offers to open the video in your default player as a preview, makes you pick the privacy level from the options TikTok allows for your account (there is no default; a value from `--privacy` / `--privacy-tiktok` is only shown as a hint), asks about comments, duets, stitches and commercial-content disclosure (none / your own brand / branded content / both, and shows the resulting TikTok label), shows TikTok's consent statement (Music Usage Confirmation, plus the Branded Content Policy for branded content) with links and a note that processing can take a few minutes, and posts only after you answer `y`. The confirmation is in English; set `UPCAST_LANG=ko` to see it in Korean. Answering `n` (or closing stdin) skips TikTok and still publishes the other targets. Without a terminal, `publish` refuses TikTok; for unattended runs use `--to youtube`. Note that `publish` without `--to` includes TikTok as soon as you have logged in to TikTok, so cron jobs and other unattended scripts should always pass `--to youtube`.
+- **TikTok needs a terminal confirmation for every post** (TikTok's Content Posting rules). Upcast shows the account, the video and the caption, offers to open the video in your default player as a preview, makes you pick the privacy level from the options TikTok allows for your account (there is no default; a value from `--privacy` / `--privacy-tiktok` is only shown as a hint), asks about comments, duets, stitches and commercial-content disclosure (none / your own brand / branded content / both, and shows the resulting TikTok label), shows TikTok's consent statement (Music Usage Confirmation, plus the Branded Content Policy for branded content) with links and a note that processing can take a few minutes, and posts only after you answer `y`. The confirmation is in English; `UPCAST_LANG=ko` switches it (like every other message) to Korean. Answering `n` (or closing stdin) skips TikTok and still publishes the other targets. Without a terminal, `publish` refuses TikTok; for unattended runs use `--to youtube`. Note that `publish` without `--to` includes TikTok as soon as you have logged in to TikTok, so cron jobs and other unattended scripts should always pass `--to youtube`.
 - **TikTok posts are private until the app passes TikTok's audit.** Until then TikTok only allows `--privacy-tiktok private` (`SELF_ONLY`).
 - Upload failures on one platform do not stop the others. The JSON on stdout has one entry per platform under `results`, each with `ok` and either the details, an `error` and `exit_code`, or `"skipped": "declined"`.
 - `--synthetic` also sets TikTok's AI-generated content label. `--cover-time` picks the TikTok cover frame (seconds).
@@ -120,7 +120,7 @@ cargo clippy --all-targets
 | `src/youtube.rs` | YouTube API calls, resumable upload (8 MiB chunks, retries on 5xx/network errors) |
 | `src/tiktok.rs` | TikTok Content Posting API: creator info, chunked upload, status polling |
 | `src/confirm.rs` | Interactive TikTok pre-post confirmation |
-| `src/lang.rs` | Language of TikTok prompts and upload progress (English, or Korean with `UPCAST_LANG=ko`) |
+| `src/lang.rs` | Language of all user-facing messages: TikTok prompts, progress, warnings, errors (English, or Korean with `UPCAST_LANG=ko`; `--help` stays English) |
 | `src/relay.rs` | TikTok sign-in through the OAuth relay, token refresh |
 | `src/publish.rs` | `publish` flow: preflight all targets, publish in order, aggregate results and exit code |
 | `src/targets.rs` | YouTube and TikTok targets for `publish`, shared YouTube upload |

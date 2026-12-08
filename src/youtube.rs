@@ -1,7 +1,7 @@
 //! YouTube Data API v3 호출. 필요한 엔드포인트만 직접 부른다.
 use crate::body::video_urls;
 use crate::error::{CliError, Result};
-use crate::lang::Lang;
+use crate::lang::{Lang, tr};
 use crate::log;
 use crate::retry::{backoff, retryable};
 use reqwest::StatusCode;
@@ -30,11 +30,18 @@ pub fn api_error(status: StatusCode, text: &str) -> CliError {
     let message = v["error"]["message"].as_str().unwrap_or(text);
     let code = status.as_u16();
     if code == 401 {
-        return CliError::auth(format!(
-            "API 오류 401: 인증이 만료됐습니다. 다시 로그인하세요 ({message})"
+        return CliError::auth(tr(
+            format!("API 오류 401: 인증이 만료됐습니다. 다시 로그인하세요 ({message})"),
+            format!("API error 401: authorization expired. Please sign in again ({message})"),
         ));
     }
-    CliError::api(format!("API 오류 {code} {reason}: {message}").replace("  ", " "))
+    CliError::api(
+        tr(
+            format!("API 오류 {code} {reason}: {message}"),
+            format!("API error {code} {reason}: {message}"),
+        )
+        .replace("  ", " "),
+    )
 }
 
 fn read_json(r: Response) -> Result<Value> {
@@ -46,7 +53,12 @@ fn read_json(r: Response) -> Result<Value> {
     if text.is_empty() {
         return Ok(Value::Null);
     }
-    serde_json::from_str(&text).map_err(|e| CliError::api(format!("응답을 읽지 못했습니다: {e}")))
+    serde_json::from_str(&text).map_err(|e| {
+        CliError::api(tr(
+            format!("응답을 읽지 못했습니다: {e}"),
+            format!("Could not parse the response: {e}"),
+        ))
+    })
 }
 
 pub fn mime_for(path: &Path) -> &'static str {
@@ -93,9 +105,12 @@ impl YouTube {
 
     pub fn my_channel(&self) -> Result<Map<String, Value>> {
         let v = self.get("channels", &[("part", "snippet"), ("mine", "true")])?;
-        let c = v["items"]
-            .get(0)
-            .ok_or_else(|| CliError::channel("이 로그인에 연결된 YouTube 채널이 없습니다"))?;
+        let c = v["items"].get(0).ok_or_else(|| {
+            CliError::channel(tr(
+                "이 로그인에 연결된 YouTube 채널이 없습니다",
+                "No YouTube channel is linked to this sign-in",
+            ))
+        })?;
         let mut m = Map::new();
         m.insert("channel_id".into(), c["id"].clone());
         m.insert("channel_title".into(), c["snippet"]["title"].clone());
@@ -107,10 +122,11 @@ impl YouTube {
         if let Some(expect) = expect
             && ch["channel_id"] != expect
         {
-            return Err(CliError::channel(format!(
-                "채널 불일치: 로그인 채널 {} ({}), 기대 {expect}",
-                ch["channel_title"].as_str().unwrap_or(""),
-                ch["channel_id"].as_str().unwrap_or("")
+            let title = ch["channel_title"].as_str().unwrap_or("");
+            let id = ch["channel_id"].as_str().unwrap_or("");
+            return Err(CliError::channel(tr(
+                format!("채널 불일치: 로그인 채널 {title} ({id}), 기대 {expect}"),
+                format!("Channel mismatch: signed in as {title} ({id}), expected {expect}"),
             )));
         }
         Ok(ch)
@@ -118,10 +134,12 @@ impl YouTube {
 
     fn video(&self, id: &str, part: &str) -> Result<Value> {
         let v = self.get("videos", &[("part", part), ("id", id)])?;
-        v["items"]
-            .get(0)
-            .cloned()
-            .ok_or_else(|| CliError::api(format!("영상을 찾을 수 없습니다: {id}")))
+        v["items"].get(0).cloned().ok_or_else(|| {
+            CliError::api(tr(
+                format!("영상을 찾을 수 없습니다: {id}"),
+                format!("Video not found: {id}"),
+            ))
+        })
     }
 
     pub fn video_status(&self, id: &str) -> Result<Map<String, Value>> {
@@ -196,7 +214,12 @@ impl YouTube {
             .headers()
             .get(LOCATION)
             .and_then(|v| v.to_str().ok())
-            .ok_or_else(|| CliError::api("업로드 세션 주소를 받지 못했습니다"))?
+            .ok_or_else(|| {
+                CliError::api(tr(
+                    "업로드 세션 주소를 받지 못했습니다",
+                    "No upload session URL was returned",
+                ))
+            })?
             .to_string();
 
         let mut file = File::open(path)?;

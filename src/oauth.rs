@@ -4,6 +4,7 @@
 //! 예전 `ytup` 토큰도 그대로 읽는다.
 use crate::config::{self, Client};
 use crate::error::{CliError, Result};
+use crate::lang::tr;
 use crate::log;
 use crate::platform::Platform;
 use base64::Engine;
@@ -105,18 +106,21 @@ pub fn parse_callback(
     let target = request_line
         .split_whitespace()
         .nth(1)
-        .ok_or("잘못된 요청")?;
+        .ok_or_else(|| tr("잘못된 요청", "Malformed request"))?;
     let u = url::Url::parse(&format!("http://localhost{target}")).map_err(|e| e.to_string())?;
     let q: std::collections::HashMap<_, _> = u.query_pairs().into_owned().collect();
     if let Some(e) = q.get("error") {
-        return Err(format!("로그인이 취소되었거나 거부되었습니다: {e}"));
+        return Err(tr(
+            format!("로그인이 취소되었거나 거부되었습니다: {e}"),
+            format!("Login was cancelled or denied: {e}"),
+        ));
     }
     if q.get("state").map(String::as_str) != Some(expected_state) {
-        return Err("state 값이 맞지 않습니다".into());
+        return Err(tr("state 값이 맞지 않습니다", "State value mismatch"));
     }
     q.get("code")
         .cloned()
-        .ok_or_else(|| "code 가 없습니다".into())
+        .ok_or_else(|| tr("code 가 없습니다", "Missing parameter code"))
 }
 
 /// 루프백 수신기: 브라우저가 돌아오는 요청 하나를 받아 `parse` 로 값을 꺼내고, 완료 안내 페이지를 돌려준다.
@@ -180,9 +184,13 @@ pub fn login(http: &reqwest::blocking::Client, client: &Client, profile: &str) -
     let state = URL_SAFE_NO_PAD.encode(rand::random::<[u8; 16]>());
     let url = auth_url(client, &redirect, &challenge, &state);
 
-    log("브라우저에서 Google 계정과 업로드할 채널을 고르세요…");
-    log(&format!(
-        "브라우저가 열리지 않으면 이 주소를 여세요:\n{url}"
+    log(&tr(
+        "브라우저에서 Google 계정과 업로드할 채널을 고르세요…",
+        "In the browser, choose your Google account and the channel to upload to…",
+    ));
+    log(&tr(
+        format!("브라우저가 열리지 않으면 이 주소를 여세요:\n{url}"),
+        format!("If the browser does not open, open this URL:\n{url}"),
     ));
     if std::env::var_os("UPCAST_NO_BROWSER").is_none() {
         open_browser(&url);
@@ -202,7 +210,12 @@ pub fn login(http: &reqwest::blocking::Client, client: &Client, profile: &str) -
             ("code_verifier", &verifier),
         ],
     )
-    .map_err(|e| CliError::auth(format!("토큰 교환 실패: {e}")))?;
+    .map_err(|e| {
+        CliError::auth(tr(
+            format!("토큰 교환 실패: {e}"),
+            format!("Token exchange failed: {e}"),
+        ))
+    })?;
     let token = to_token(resp, None, client);
     save_token(Platform::Youtube, profile, &token)?;
     Ok(token)
@@ -258,9 +271,9 @@ pub fn load_token(platform: Platform, profile: &str) -> Result<Option<Token>> {
         match std::fs::read_to_string(&path) {
             Ok(text) => {
                 let token = serde_json::from_str(&text).map_err(|e| {
-                    CliError::auth(format!(
-                        "토큰 파일을 읽지 못했습니다 ({}): {e}",
-                        path.display()
+                    CliError::auth(tr(
+                        format!("토큰 파일을 읽지 못했습니다 ({}): {e}", path.display()),
+                        format!("Could not read the token file ({}): {e}", path.display()),
                     ))
                 })?;
                 return Ok(Some(token));
@@ -291,7 +304,10 @@ pub fn save_token(platform: Platform, profile: &str, token: &Token) -> Result<()
 /// 저장된 토큰을 읽고, 만료됐으면 갱신해서 돌려준다.
 pub fn access_token(http: &reqwest::blocking::Client, profile: &str) -> Result<String> {
     config::token_path(Platform::Youtube, profile)?;
-    let relogin = format!("로그인이 필요합니다: upcast auth --profile {profile}");
+    let relogin = tr(
+        format!("로그인이 필요합니다: upcast auth --profile {profile}"),
+        format!("Login required: upcast auth --profile {profile}"),
+    );
     let token = load_token(Platform::Youtube, profile)
         .ok()
         .flatten()
@@ -313,7 +329,12 @@ pub fn access_token(http: &reqwest::blocking::Client, profile: &str) -> Result<S
             ("client_secret", &client.client_secret),
         ],
     )
-    .map_err(|e| CliError::auth(format!("{relogin} (토큰 갱신 실패: {e})")))?;
+    .map_err(|e| {
+        CliError::auth(tr(
+            format!("{relogin} (토큰 갱신 실패: {e})"),
+            format!("{relogin} (token refresh failed: {e})"),
+        ))
+    })?;
     let mut new = to_token(resp, Some(refresh), &client);
     new.account_id = token.account_id;
     new.account_name = token.account_name;

@@ -1,5 +1,6 @@
 //! 업로드 재시도에 공통으로 쓰는 판정과 대기.
 use crate::error::{CliError, Result};
+use crate::lang::tr;
 use crate::log;
 use reqwest::StatusCode;
 use std::time::Duration;
@@ -14,11 +15,15 @@ pub fn retryable(status: StatusCode) -> bool {
 pub fn backoff(retry: u32, why: &str) -> Result<u32> {
     let retry = retry + 1;
     if retry > MAX_RETRIES {
-        return Err(CliError::api(format!("업로드 재시도 한도 초과 ({why})")));
+        return Err(CliError::api(tr(
+            format!("업로드 재시도 한도 초과 ({why})"),
+            format!("Upload retry limit exceeded ({why})"),
+        )));
     }
     let wait = f64::from(2u32.pow(retry.min(6))) + rand::random::<f64>();
-    log(&format!(
-        "{why} — {wait:.0}초 뒤 다시 시도 ({retry}/{MAX_RETRIES})"
+    log(&tr(
+        format!("{why} — {wait:.0}초 뒤 다시 시도 ({retry}/{MAX_RETRIES})"),
+        format!("{why} - retrying in {wait:.0}s ({retry}/{MAX_RETRIES})"),
     ));
     std::thread::sleep(Duration::from_secs_f64(wait));
     Ok(retry)

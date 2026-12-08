@@ -1,6 +1,6 @@
 //! TikTok Content Posting API (Direct Post) 호출. 필요한 엔드포인트만 직접 부른다.
 use crate::error::{CliError, Result};
-use crate::lang::Lang;
+use crate::lang::{Lang, tr};
 use crate::log;
 use crate::retry::{backoff, retryable};
 use reqwest::StatusCode;
@@ -115,17 +115,24 @@ pub fn api_error(status: StatusCode, body: &str) -> CliError {
     let code = v["error"]["code"].as_str().unwrap_or("");
     let message = v["error"]["message"].as_str().unwrap_or(body);
     let log_id = v["error"]["log_id"].as_str().unwrap_or("");
-    let msg = format!(
-        "TikTok API 오류 {} {code}: {message} (log_id: {log_id})",
-        status.as_u16()
+    let http = status.as_u16();
+    let msg = tr(
+        format!("TikTok API 오류 {http} {code}: {message} (log_id: {log_id})"),
+        format!("TikTok API error {http} {code}: {message} (log_id: {log_id})"),
     )
     .replace("  ", " ");
     if matches!(code, "access_token_invalid" | "scope_not_authorized") {
-        CliError::auth(format!("{msg} — 다시 로그인하세요"))
+        CliError::auth(tr(
+            format!("{msg} — 다시 로그인하세요"),
+            format!("{msg} - please sign in again"),
+        ))
     } else if code == "unaudited_client_can_only_post_to_private_accounts" {
         // 심사 전 앱은 비공개 계정에만 게시할 수 있다(나만 보기만으로는 부족).
-        CliError::api(format!(
-            "{msg} — 심사 전 앱이라 틱톡 계정을 비공개 계정으로 바꿔야 게시할 수 있습니다"
+        CliError::api(tr(
+            format!("{msg} — 심사 전 앱이라 틱톡 계정을 비공개 계정으로 바꿔야 게시할 수 있습니다"),
+            format!(
+                "{msg} - this app has not passed TikTok's audit yet, so the TikTok account must be set to private to post"
+            ),
         ))
     } else {
         CliError::api(msg)
@@ -136,13 +143,21 @@ pub fn parse_creator_info(v: &Value) -> std::result::Result<CreatorInfo, String>
     let d = if v["data"].is_object() { &v["data"] } else { v };
     let privacy_options = d["privacy_level_options"]
         .as_array()
-        .ok_or("privacy_level_options 가 없습니다")?
+        .ok_or_else(|| {
+            tr(
+                "privacy_level_options 가 없습니다",
+                "Missing privacy_level_options",
+            )
+        })?
         .iter()
         .filter_map(|x| x.as_str().map(String::from))
         .collect();
-    let max_duration_sec = d["max_video_post_duration_sec"]
-        .as_u64()
-        .ok_or("max_video_post_duration_sec 가 없습니다")?;
+    let max_duration_sec = d["max_video_post_duration_sec"].as_u64().ok_or_else(|| {
+        tr(
+            "max_video_post_duration_sec 가 없습니다",
+            "Missing max_video_post_duration_sec",
+        )
+    })?;
     let text = |k: &str| d[k].as_str().unwrap_or_default().to_string();
     let flag = |k: &str| d[k].as_bool().unwrap_or(false);
     Ok(CreatorInfo {
@@ -164,8 +179,12 @@ fn read_json(r: Response) -> Result<Value> {
     if !status.is_success() {
         return Err(api_error(status, &text));
     }
-    let v: Value = serde_json::from_str(&text)
-        .map_err(|e| CliError::api(format!("응답을 읽지 못했습니다: {e}")))?;
+    let v: Value = serde_json::from_str(&text).map_err(|e| {
+        CliError::api(tr(
+            format!("응답을 읽지 못했습니다: {e}"),
+            format!("Could not parse the response: {e}"),
+        ))
+    })?;
     if v["error"]["code"].as_str().is_some_and(|c| c != "ok") {
         return Err(api_error(status, &text));
     }
@@ -207,23 +226,39 @@ impl TikTok {
 
     pub fn creator_info(&self) -> Result<CreatorInfo> {
         let v = self.post("post/publish/creator_info/query/", &json!({}))?;
-        parse_creator_info(&v).map_err(|e| CliError::api(format!("크리에이터 정보 오류: {e}")))
+        parse_creator_info(&v).map_err(|e| {
+            CliError::api(tr(
+                format!("크리에이터 정보 오류: {e}"),
+                format!("Invalid creator info: {e}"),
+            ))
+        })
     }
 
     /// 영상을 올리고 publish_id 를 돌려준다. 게시 완료는 `wait_status` 로 확인한다.
     pub fn publish(&self, video: &Path, s: &PostSettings) -> Result<String> {
         let total = std::fs::metadata(video)?.len();
         if total == 0 {
-            return Err(CliError::usage("빈 파일은 올릴 수 없습니다"));
+            return Err(CliError::usage(tr(
+                "빈 파일은 올릴 수 없습니다",
+                "Cannot upload an empty file",
+            )));
         }
         let init = self.post("post/publish/video/init/", &init_body(s, total))?;
         let publish_id = init["data"]["publish_id"]
             .as_str()
-            .ok_or_else(|| CliError::api("publish_id 를 받지 못했습니다"))?
+            .ok_or_else(|| {
+                CliError::api(tr(
+                    "publish_id 를 받지 못했습니다",
+                    "No publish_id was returned",
+                ))
+            })?
             .to_string();
-        let upload_url = init["data"]["upload_url"]
-            .as_str()
-            .ok_or_else(|| CliError::api("업로드 주소를 받지 못했습니다"))?;
+        let upload_url = init["data"]["upload_url"].as_str().ok_or_else(|| {
+            CliError::api(tr(
+                "업로드 주소를 받지 못했습니다",
+                "No upload URL was returned",
+            ))
+        })?;
 
         let (chunk, count) = chunk_plan(total);
         let mut file = File::open(video)?;
@@ -259,8 +294,14 @@ impl TikTok {
                     let s = r.status();
                     let text = r.text().unwrap_or_default();
                     return Err(match s.as_u16() {
-                        403 => CliError::api("업로드 주소가 만료됐습니다 (HTTP 403)"),
-                        _ => CliError::api(format!("업로드 실패 HTTP {}: {text}", s.as_u16())),
+                        403 => CliError::api(tr(
+                            "업로드 주소가 만료됐습니다 (HTTP 403)",
+                            "The upload URL has expired (HTTP 403)",
+                        )),
+                        _ => CliError::api(tr(
+                            format!("업로드 실패 HTTP {}: {text}", s.as_u16()),
+                            format!("Upload failed with HTTP {}: {text}", s.as_u16()),
+                        )),
                     });
                 }
                 Err(e) => retry = backoff(retry, &e.to_string())?,
@@ -439,7 +480,7 @@ mod tests {
             r#"{"error":{"code":"unaudited_client_can_only_post_to_private_accounts","message":"x","log_id":"LOG3"}}"#,
         );
         assert_eq!(e.code, crate::error::EXIT_API);
-        assert!(e.msg.contains("LOG3") && e.msg.contains("비공개 계정"));
+        assert!(e.msg.contains("LOG3") && e.msg.contains(&tr("비공개 계정", "private")));
     }
 
     #[test]
@@ -447,7 +488,7 @@ mod tests {
         let d = json!({"status": "PUBLISH_COMPLETE", "publicaly_available_post_id": [123]});
         let mut last = String::new();
         let Some(PollOutcome::Done(m)) = poll_outcome(&d, &mut last) else {
-            panic!("Done 이어야 함")
+            panic!("expected Done")
         };
         assert_eq!(m["status"], "PUBLISH_COMPLETE");
         assert_eq!(m["post_id"], "123");
@@ -458,13 +499,13 @@ mod tests {
         let d = json!({"status": "FAILED", "fail_reason": "file_format_check_failed"});
         let mut last = String::new();
         let Some(PollOutcome::Failed(r)) = poll_outcome(&d, &mut last) else {
-            panic!("Failed 여야 함")
+            panic!("expected Failed")
         };
         assert_eq!(r, "file_format_check_failed");
         let mut last = String::new();
         let Some(PollOutcome::Failed(r)) = poll_outcome(&json!({"status": "FAILED"}), &mut last)
         else {
-            panic!("Failed 여야 함")
+            panic!("expected Failed")
         };
         assert_eq!(r, "unknown");
     }

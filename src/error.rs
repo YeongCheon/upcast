@@ -1,4 +1,5 @@
 //! 종료 코드가 붙은 오류. ytup 과 같은 코드를 쓴다.
+use crate::lang::tr;
 use std::fmt;
 
 pub const EXIT_USAGE: i32 = 2;
@@ -44,13 +45,16 @@ impl std::error::Error for CliError {}
 
 impl From<std::io::Error> for CliError {
     fn from(e: std::io::Error) -> Self {
-        Self::usage(format!("파일 오류: {e}"))
+        Self::usage(tr(format!("파일 오류: {e}"), format!("File error: {e}")))
     }
 }
 
 impl From<reqwest::Error> for CliError {
     fn from(e: reqwest::Error) -> Self {
-        Self::api(format!("네트워크 오류: {e}"))
+        Self::api(tr(
+            format!("네트워크 오류: {e}"),
+            format!("Network error: {e}"),
+        ))
     }
 }
 

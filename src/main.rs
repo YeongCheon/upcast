@@ -37,8 +37,13 @@ pub fn log(msg: &str) {
     eprintln!("{msg}");
 }
 
+/// stderr 에 경고 한 줄. 접두어도 `UPCAST_LANG` 을 따른다.
+pub fn warn(msg: &str) {
+    log(&format!("{} {msg}", lang::tr("경고:", "Warning:")));
+}
+
 #[derive(Parser)]
-#[command(name = "upcast", version, about = "명령줄에서 내 YouTube 채널과 TikTok 계정에 영상을 올린다 (종료 코드 6: 일부만 성공)", long_about = None)]
+#[command(name = "upcast", version, about = "Upload videos to your own YouTube channel and TikTok account from the command line (exit code 6: partial success). Messages are in English; set UPCAST_LANG=ko for Korean.", long_about = None)]
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
@@ -46,7 +51,7 @@ struct Cli {
 
 #[derive(Args)]
 struct Profile {
-    /// 채널별 로그인 이름 (예: minsim)
+    /// Login name for this channel or account (e.g. mychannel)
     #[arg(long)]
     profile: String,
 }
@@ -55,7 +60,7 @@ struct Profile {
 struct PlatformProfile {
     #[command(flatten)]
     p: Profile,
-    /// 로그인할 플랫폼
+    /// Platform to use
     #[arg(long, value_enum, default_value = "youtube")]
     platform: Platform,
 }
@@ -98,35 +103,40 @@ impl TiktokPrivacy {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// 브라우저로 로그인하고 채널을 고른다
+    /// Sign in through the browser and choose a channel
     Auth(PlatformProfile),
-    /// 로그인된 채널을 보여 준다
+    /// Show the signed-in channel or account
     Whoami(PlatformProfile),
-    /// 저장된 프로필과 플랫폼별 계정을 보여 준다 (네트워크를 쓰지 않는다)
+    /// List saved profiles and their per-platform accounts (no network access)
     Profiles,
-    /// 영상을 올린다
+    /// Upload a video to YouTube
     Upload(Box<UploadArgs>),
-    /// 여러 플랫폼(YouTube, TikTok)에 한 번에 올린다 (틱톡은 게시 직전에 터미널로 확인)
+    /// Publish a video to several platforms (YouTube, TikTok) at once; TikTok asks for confirmation in the terminal just before posting
     Publish(Box<PublishArgs>),
-    /// 영상 상태를 본다
+    /// Show the status of a video
     Status {
         #[command(flatten)]
         p: Profile,
+        /// YouTube video ID
         video_id: String,
     },
-    /// 공개 범위를 바꾼다
+    /// Change the privacy of a video
     SetPrivacy {
         #[command(flatten)]
         p: Profile,
+        /// YouTube video ID
         video_id: String,
+        /// New privacy
         #[arg(value_enum)]
         privacy: Privacy,
     },
-    /// 내 영상에 댓글을 단다 (비공개 영상에는 달 수 없다)
+    /// Post a comment on your own video (not possible on private videos)
     Comment {
         #[command(flatten)]
         p: Profile,
+        /// YouTube video ID
         video_id: String,
+        /// Comment text
         text: String,
     },
 }
@@ -135,47 +145,54 @@ enum Cmd {
 struct UploadArgs {
     #[command(flatten)]
     p: Profile,
+    /// Video file to upload
     video: PathBuf,
+    /// Video title (1-100 characters)
     #[arg(long)]
     title: String,
+    /// Video description
     #[arg(long, conflicts_with = "description_file")]
     description: Option<String>,
+    /// Read the description from a file
     #[arg(long)]
     description_file: Option<PathBuf>,
-    /// 쉼표로 구분
+    /// Comma-separated tags
     #[arg(long)]
     tags: Option<String>,
+    /// Video privacy
     #[arg(long, value_enum, default_value = "private")]
     privacy: Privacy,
-    /// 예약 공개 시각, 시간대 포함 ISO 8601 (private 필요)
+    /// Scheduled release time, ISO 8601 with timezone (requires --privacy private)
     #[arg(long)]
     publish_at: Option<String>,
-    /// 변경되거나 합성된 콘텐츠로 표시 (실사형 AI 영상은 필수)
+    /// Mark as altered or synthetic content (required for realistic AI video)
     #[arg(long)]
     synthetic: bool,
+    /// Declare the video as made for kids
     #[arg(long)]
     made_for_kids: bool,
-    /// 카테고리 ID (22 인물/블로그, 25 뉴스/정치, 27 교육)
+    /// Category ID (22 People & Blogs, 25 News & Politics, 27 Education)
     #[arg(long)]
     category: Option<String>,
-    /// 기본 언어 (예: ko)
+    /// Default language (e.g. en)
     #[arg(long)]
     language: Option<String>,
+    /// Thumbnail image file
     #[arg(long)]
     thumbnail: Option<PathBuf>,
-    /// 썸네일 전에 처리 완료를 기다릴 최대 초
+    /// Maximum seconds to wait for processing before setting the thumbnail
     #[arg(long, default_value_t = 600)]
     thumbnail_wait: u64,
-    /// 업로드 뒤 달 댓글 (고정은 API로 안 됨)
+    /// Comment to post after the upload (pinning is not possible through the API)
     #[arg(long)]
     comment: Option<String>,
-    /// 이 채널 ID가 아니면 올리지 않는다
+    /// Abort unless the signed-in channel has this ID
     #[arg(long)]
     expect_channel: Option<String>,
-    /// 구독자 알림 끄기
+    /// Do not notify subscribers
     #[arg(long)]
     no_notify: bool,
-    /// 요청 내용만 출력
+    /// Print the request without sending it
     #[arg(long)]
     dry_run: bool,
 }
@@ -184,44 +201,48 @@ struct UploadArgs {
 struct PublishArgs {
     #[command(flatten)]
     p: Profile,
+    /// Video file to publish
     video: PathBuf,
-    /// 올릴 플랫폼, 쉼표로 구분 (youtube,tiktok). 생략하면 로그인된 플랫폼 전부
+    /// Platforms to publish to, comma-separated (youtube,tiktok); defaults to every platform you are signed in to
     #[arg(long)]
     to: Option<String>,
-    /// YouTube 제목
+    /// YouTube title
     #[arg(long)]
     title: Option<String>,
-    /// YouTube 설명이자 틱톡 캡션
+    /// YouTube description and TikTok caption
     #[arg(long, conflicts_with = "caption_file")]
     caption: Option<String>,
+    /// Read the caption from a file
     #[arg(long)]
     caption_file: Option<PathBuf>,
-    /// 모든 플랫폼의 기본 공개 범위 (YouTube 에 올리면 필수. 틱톡은 unlisted 가 없어 --privacy-tiktok 필요)
+    /// Default privacy for all platforms (required for YouTube; TikTok has no unlisted, so use --privacy-tiktok)
     #[arg(long, value_enum)]
     privacy: Option<Privacy>,
+    /// YouTube privacy (overrides --privacy)
     #[arg(long, value_enum)]
     privacy_youtube: Option<Privacy>,
+    /// TikTok privacy (overrides --privacy; if omitted you choose in the terminal before posting)
     #[arg(long, value_enum)]
     privacy_tiktok: Option<TiktokPrivacy>,
-    /// YouTube 태그, 쉼표로 구분
+    /// YouTube tags, comma-separated
     #[arg(long)]
     tags: Option<String>,
-    /// YouTube 썸네일
+    /// YouTube thumbnail
     #[arg(long)]
     thumbnail: Option<PathBuf>,
-    /// 틱톡 커버로 쓸 영상 위치 (초)
+    /// Video position in seconds to use as the TikTok cover
     #[arg(long)]
     cover_time: Option<f64>,
-    /// 변경되거나 합성된 콘텐츠로 표시 (YouTube 합성 미디어, 틱톡 AI 생성 콘텐츠)
+    /// Mark as altered or synthetic content (YouTube synthetic media, TikTok AI-generated content)
     #[arg(long)]
     synthetic: bool,
-    /// 이 채널 ID가 아니면 올리지 않는다 (YouTube)
+    /// Abort unless the signed-in YouTube channel has this ID
     #[arg(long)]
     expect_channel: Option<String>,
-    /// 이 틱톡 계정(@username)이 아니면 올리지 않는다
+    /// Abort unless the signed-in TikTok account is this @username
     #[arg(long)]
     expect_tiktok: Option<String>,
-    /// 사전 검사·질문 없이 각 대상의 요청 내용만 출력
+    /// Print each target's request without preflight checks or prompts
     #[arg(long)]
     dry_run: bool,
 }
@@ -279,9 +300,9 @@ fn with_profile(profile: &str, mut m: Map<String, Value>) -> Value {
 fn upload(a: &UploadArgs) -> Result<Value> {
     let video = config::expand_home(&a.video);
     if !video.is_file() {
-        return Err(CliError::usage(format!(
-            "영상 파일이 없습니다: {}",
-            video.display()
+        return Err(CliError::usage(lang::tr(
+            format!("영상 파일이 없습니다: {}", video.display()),
+            format!("Video file not found: {}", video.display()),
         )));
     }
     let description = match &a.description_file {
@@ -294,9 +315,9 @@ fn upload(a: &UploadArgs) -> Result<Value> {
     if let Some(t) = &thumb
         && !t.is_file()
     {
-        return Err(CliError::usage(format!(
-            "썸네일 파일이 없습니다: {}",
-            t.display()
+        return Err(CliError::usage(lang::tr(
+            format!("썸네일 파일이 없습니다: {}", t.display()),
+            format!("Thumbnail file not found: {}", t.display()),
         )));
     }
     let meta = Meta {
@@ -313,8 +334,8 @@ fn upload(a: &UploadArgs) -> Result<Value> {
     let req = body::build_body(&meta).map_err(CliError::usage)?;
 
     if let Some((w, h, d)) = probe::probe(&video) {
-        for warn in body::shorts_warnings(w, h, d) {
-            log(&format!("경고: {warn}"));
+        for msg in body::shorts_warnings(w, h, d) {
+            warn(&msg);
         }
     }
 
@@ -331,7 +352,8 @@ fn upload(a: &UploadArgs) -> Result<Value> {
     let yt = signed_in(&a.p.profile)?;
     let ch = yt.check_channel(a.expect_channel.as_deref())?;
     log(&format!(
-        "채널: {} ({})",
+        "{} {} ({})",
+        lang::tr("채널:", "Channel:"),
         ch["channel_title"].as_str().unwrap_or(""),
         ch["channel_id"].as_str().unwrap_or("")
     ));
@@ -350,9 +372,10 @@ fn upload(a: &UploadArgs) -> Result<Value> {
     let is_private = result["privacy"].as_str() == Some("private");
     if let (Some(_), true) = (&a.comment, is_private) {
         // YouTube는 비공개 영상에 댓글을 받지 않는다 (403)
-        log(
-            "경고: 비공개 영상에는 댓글을 달 수 없어 건너뜁니다. 공개 범위를 바꾼 뒤 `upcast comment`로 다세요.",
-        );
+        warn(&lang::tr(
+            "비공개 영상에는 댓글을 달 수 없어 건너뜁니다. 공개 범위를 바꾼 뒤 `upcast comment`로 다세요.",
+            "Comments cannot be posted on private videos, so it was skipped. Change the privacy, then run `upcast comment`.",
+        ));
         result.insert("comment".into(), json!("skipped (private video)"));
     } else if let Some(text) = &a.comment {
         match yt.comment(ch["channel_id"].as_str().unwrap_or(""), &vid, text) {
@@ -360,7 +383,10 @@ fn upload(a: &UploadArgs) -> Result<Value> {
                 result.insert("comment_id".into(), json!(id));
             }
             Err(e) => {
-                log(&format!("경고: 댓글 작성 실패 — {e}"));
+                warn(&lang::tr(
+                    format!("댓글 작성 실패 — {e}"),
+                    format!("Failed to post the comment - {e}"),
+                ));
                 result.insert("comment".into(), json!(format!("error: {e}")));
             }
         }
@@ -372,9 +398,10 @@ fn upload(a: &UploadArgs) -> Result<Value> {
 fn require_youtube_privacy(a: &PublishArgs, platforms: &[Platform]) -> Result<()> {
     if platforms.contains(&Platform::Youtube) && a.privacy.is_none() && a.privacy_youtube.is_none()
     {
-        return Err(CliError::usage(
+        return Err(CliError::usage(lang::tr(
             "YouTube 에 올리려면 --privacy (또는 --privacy-youtube) 가 필요합니다",
-        ));
+            "--privacy (or --privacy-youtube) is required to publish to YouTube",
+        )));
     }
     Ok(())
 }
@@ -382,9 +409,9 @@ fn require_youtube_privacy(a: &PublishArgs, platforms: &[Platform]) -> Result<()
 fn publish(a: &PublishArgs) -> Result<(Value, i32)> {
     let video = config::expand_home(&a.video);
     if !video.is_file() {
-        return Err(CliError::usage(format!(
-            "영상 파일이 없습니다: {}",
-            video.display()
+        return Err(CliError::usage(lang::tr(
+            format!("영상 파일이 없습니다: {}", video.display()),
+            format!("Video file not found: {}", video.display()),
         )));
     }
     let platforms = match &a.to {
@@ -397,9 +424,15 @@ fn publish(a: &PublishArgs) -> Result<(Value, i32)> {
                 }
             }
             if logged_in.is_empty() {
-                return Err(CliError::usage(format!(
-                    "로그인된 플랫폼이 없습니다. `upcast auth --profile {} --platform youtube|tiktok` 로 먼저 로그인하세요",
-                    a.p.profile
+                return Err(CliError::usage(lang::tr(
+                    format!(
+                        "로그인된 플랫폼이 없습니다. `upcast auth --profile {} --platform youtube|tiktok` 로 먼저 로그인하세요",
+                        a.p.profile
+                    ),
+                    format!(
+                        "No platform is signed in. Sign in first with `upcast auth --profile {} --platform youtube|tiktok`",
+                        a.p.profile
+                    ),
                 )));
             }
             logged_in
@@ -413,8 +446,9 @@ fn publish(a: &PublishArgs) -> Result<(Value, i32)> {
             (a.thumbnail.is_some(), "--thumbnail"),
         ] {
             if given {
-                log(&format!(
-                    "경고: YouTube 에 올리지 않아 {flag} 는 무시합니다"
+                warn(&lang::tr(
+                    format!("YouTube 에 올리지 않아 {flag} 는 무시합니다"),
+                    format!("{flag} is ignored because this publish does not include YouTube"),
                 ));
             }
         }
@@ -429,8 +463,8 @@ fn publish(a: &PublishArgs) -> Result<(Value, i32)> {
     if platforms.contains(&Platform::Youtube)
         && let Some((w, h, d)) = probed
     {
-        for warn in body::shorts_warnings(w, h, d) {
-            log(&format!("경고: {warn}"));
+        for msg in body::shorts_warnings(w, h, d) {
+            warn(&msg);
         }
     }
     let job = Job {
@@ -542,7 +576,7 @@ fn main() -> ExitCode {
             ExitCode::from(u8::try_from(code).unwrap_or(1))
         }
         Err(e) => {
-            log(&format!("오류: {e}"));
+            log(&format!("{} {e}", lang::tr("오류:", "Error:")));
             ExitCode::from(u8::try_from(e.code).unwrap_or(1))
         }
     }

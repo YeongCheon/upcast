@@ -1,6 +1,7 @@
 //! `upcast profiles`: 저장된 토큰 파일을 훑어 프로필별로 어떤 플랫폼에 로그인돼 있는지 보여 준다.
 //! 네트워크는 쓰지 않는다. 채널·계정 이름은 로그인(`auth`)이나 `whoami` 때 토큰에 적어 둔 값이다.
 use crate::config;
+use crate::lang::tr;
 use crate::oauth::Token;
 use crate::platform::Platform;
 use serde_json::{Map, Value, json};
@@ -58,7 +59,7 @@ fn scan(dir: &Path, platform: Platform) -> Vec<(String, Value)> {
                 .and_then(|t| serde_json::from_str::<Token>(&t).ok())
             {
                 Some(t) => describe(platform, &t),
-                None => json!({ "error": "토큰 파일을 읽지 못했습니다" }),
+                None => json!({ "error": tr("토큰 파일을 읽지 못했습니다", "Could not read the token file") }),
             };
             Some((name, entry))
         })
@@ -164,7 +165,10 @@ mod tests {
         let v = list(&d);
         assert_eq!(
             v["profiles"][0]["tiktok"]["error"],
-            "토큰 파일을 읽지 못했습니다"
+            tr(
+                "토큰 파일을 읽지 못했습니다",
+                "Could not read the token file"
+            )
         );
         fs::remove_dir_all(&d).unwrap();
     }

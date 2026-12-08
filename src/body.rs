@@ -1,4 +1,5 @@
 //! 요청 본문을 만드는 순수 함수들 (단위 테스트 대상).
+use crate::lang::tr;
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{Map, Value, json};
 
@@ -20,9 +21,15 @@ pub fn normalize_publish_at(value: &str) -> Result<String, String> {
             .with_timezone(&Utc)
             .to_rfc3339_opts(SecondsFormat::Secs, true)),
         Err(_) if chrono::NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S").is_ok() => {
-            Err("publish-at 에 시간대를 붙이세요 (예: 2026-12-07T21:00:00+09:00)".into())
+            Err(tr(
+                "publish-at 에 시간대를 붙이세요 (예: 2026-12-07T21:00:00+09:00)",
+                "publish-at needs a timezone offset (e.g. 2026-12-07T21:00:00+09:00)",
+            ))
         }
-        Err(_) => Err(format!("publish-at 형식 오류(ISO 8601): {value}")),
+        Err(_) => Err(tr(
+            format!("publish-at 형식 오류(ISO 8601): {value}"),
+            format!("Invalid publish-at format (ISO 8601 expected): {value}"),
+        )),
     }
 }
 
@@ -51,21 +58,39 @@ pub struct Meta {
 pub fn build_body(m: &Meta) -> Result<Value, String> {
     let title_len = m.title.chars().count();
     if title_len == 0 || title_len > 100 {
-        return Err("제목은 1~100자여야 합니다".into());
+        return Err(tr(
+            "제목은 1~100자여야 합니다",
+            "The title must be 1-100 characters",
+        ));
     }
     if m.description.chars().count() > 5000 {
-        return Err("설명은 5000자 이하여야 합니다".into());
+        return Err(tr(
+            "설명은 5000자 이하여야 합니다",
+            "The description must be at most 5000 characters",
+        ));
     }
-    for (name, text) in [("제목", &m.title), ("설명", &m.description)] {
+    for (name_ko, name_en, text) in [
+        ("제목", "title", &m.title),
+        ("설명", "description", &m.description),
+    ] {
         if text.contains('<') || text.contains('>') {
-            return Err(format!("{name}에 < > 를 쓸 수 없습니다"));
+            return Err(tr(
+                format!("{name_ko}에 < > 를 쓸 수 없습니다"),
+                format!("The {name_en} must not contain < or >"),
+            ));
         }
     }
     if tags_length(&m.tags) > 500 {
-        return Err("태그 전체 길이가 500자를 넘습니다".into());
+        return Err(tr(
+            "태그 전체 길이가 500자를 넘습니다",
+            "The tags exceed 500 characters in total",
+        ));
     }
     if !PRIVACY.contains(&m.privacy.as_str()) {
-        return Err(format!("공개 범위는 {PRIVACY:?} 중 하나: {}", m.privacy));
+        return Err(tr(
+            format!("공개 범위는 {PRIVACY:?} 중 하나: {}", m.privacy),
+            format!("Privacy must be one of {PRIVACY:?}: {}", m.privacy),
+        ));
     }
 
     let mut snippet = Map::new();
@@ -88,7 +113,10 @@ pub fn build_body(m: &Meta) -> Result<Value, String> {
     status.insert("containsSyntheticMedia".into(), json!(m.synthetic));
     if let Some(p) = &m.publish_at {
         if m.privacy != "private" {
-            return Err("예약 공개(publish-at)는 --privacy private 일 때만 쓸 수 있습니다".into());
+            return Err(tr(
+                "예약 공개(publish-at)는 --privacy private 일 때만 쓸 수 있습니다",
+                "publish-at (scheduled release) requires --privacy private",
+            ));
         }
         status.insert("publishAt".into(), json!(normalize_publish_at(p)?));
     }
@@ -111,12 +139,20 @@ pub fn video_urls(video_id: &str) -> Map<String, Value> {
 pub fn shorts_warnings(width: u32, height: u32, duration: f64) -> Vec<String> {
     let mut w = Vec::new();
     if width > height {
-        w.push(format!(
-            "가로 영상({width}x{height})은 쇼츠로 분류되지 않습니다. 세로나 정사각형이어야 합니다"
+        w.push(tr(
+            format!(
+                "가로 영상({width}x{height})은 쇼츠로 분류되지 않습니다. 세로나 정사각형이어야 합니다"
+            ),
+            format!(
+                "A landscape video ({width}x{height}) is not classified as a Short. Use a vertical or square video"
+            ),
         ));
     }
     if duration > 180.0 {
-        w.push(format!("길이 {duration:.0}초 — 쇼츠는 3분 이하만 됩니다"));
+        w.push(tr(
+            format!("길이 {duration:.0}초 — 쇼츠는 3분 이하만 됩니다"),
+            format!("Duration is {duration:.0}s; Shorts must be 3 minutes or less"),
+        ));
     }
     w
 }
@@ -150,11 +186,11 @@ mod tests {
     #[test]
     fn publish_at_requires_timezone() {
         let e = normalize_publish_at("2026-12-07T21:00:00").unwrap_err();
-        assert!(e.contains("시간대"), "{e}");
+        assert!(e.contains("+09:00"), "{e}");
         assert!(
             normalize_publish_at("tomorrow")
                 .unwrap_err()
-                .contains("형식")
+                .contains("ISO 8601")
         );
     }
 

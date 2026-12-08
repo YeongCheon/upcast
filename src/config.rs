@@ -2,6 +2,7 @@
 //!
 //! 기본 위치는 `~/.config/upcast`, `UPCAST_CONFIG_DIR` 로 바꿀 수 있다.
 use crate::error::{CliError, Result};
+use crate::lang::tr;
 use crate::platform::Platform;
 use serde::Deserialize;
 use std::fs;
@@ -40,8 +41,9 @@ fn check_profile(profile: &str) -> Result<()> {
     if valid_profile(profile) {
         return Ok(());
     }
-    Err(CliError::usage(format!(
-        "프로필 이름은 영문·숫자·-·_ 만 쓸 수 있습니다: {profile:?}"
+    Err(CliError::usage(tr(
+        format!("프로필 이름은 영문·숫자·-·_ 만 쓸 수 있습니다: {profile:?}"),
+        format!("Profile names may only contain letters, digits, - and _: {profile:?}"),
     )))
 }
 
@@ -97,9 +99,15 @@ pub fn load_client() -> Result<Client> {
             parse_client(&text).map_err(|e| CliError::usage(format!("{}: {e}", path.display())))
         }
         Err(_) => builtin_client().ok_or_else(|| {
-            CliError::usage(format!(
-                "OAuth 클라이언트가 없습니다. 이 빌드에는 내장 클라이언트가 없으니 {} 에 client.json 을 두세요",
-                path.display()
+            CliError::usage(tr(
+                format!(
+                    "OAuth 클라이언트가 없습니다. 이 빌드에는 내장 클라이언트가 없으니 {} 에 client.json 을 두세요",
+                    path.display()
+                ),
+                format!(
+                    "No OAuth client found. This build has no built-in client; put a client.json at {}",
+                    path.display()
+                ),
             ))
         }),
     }
@@ -118,11 +126,18 @@ fn builtin_client() -> Option<Client> {
 }
 
 pub fn parse_client(text: &str) -> std::result::Result<Client, String> {
-    let f: ClientFile =
-        serde_json::from_str(text).map_err(|e| format!("client.json 을 읽지 못했습니다: {e}"))?;
-    f.installed
-        .or(f.web)
-        .ok_or_else(|| "client.json 에 installed 클라이언트가 없습니다".into())
+    let f: ClientFile = serde_json::from_str(text).map_err(|e| {
+        tr(
+            format!("client.json 을 읽지 못했습니다: {e}"),
+            format!("Could not read client.json: {e}"),
+        )
+    })?;
+    f.installed.or(f.web).ok_or_else(|| {
+        tr(
+            "client.json 에 installed 클라이언트가 없습니다",
+            "client.json has no \"installed\" client",
+        )
+    })
 }
 
 /// 본인만 읽을 수 있게 쓴다 (폴더 700, 파일 600).

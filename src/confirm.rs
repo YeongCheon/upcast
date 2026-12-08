@@ -39,10 +39,17 @@ pub fn map_privacy(cli: &str) -> Option<&'static str> {
 /// 미리 정한 공개 범위를 이 계정이 허용하는지 확인한다.
 pub fn check_preset(info: &CreatorInfo, p: &Preset) -> Result<(), String> {
     match &p.privacy {
-        Some(x) if !info.privacy_options.contains(x) => Err(format!(
-            "틱톡이 허용하지 않는 공개 범위입니다: {x}. 가능: {}. 감사 전이면 --privacy-tiktok private 를 쓰세요",
-            info.privacy_options.join(", ")
-        )),
+        Some(x) if !info.privacy_options.contains(x) => {
+            let allowed = info.privacy_options.join(", ");
+            Err(crate::lang::tr(
+                format!(
+                    "틱톡이 허용하지 않는 공개 범위입니다: {x}. 가능: {allowed}. 감사 전이면 --privacy-tiktok private 를 쓰세요"
+                ),
+                format!(
+                    "TikTok does not allow this privacy level: {x}. Allowed: {allowed}. If the app is unaudited, use --privacy-tiktok private"
+                ),
+            ))
+        }
         _ => Ok(()),
     }
 }

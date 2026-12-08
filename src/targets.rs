@@ -2,7 +2,7 @@
 use crate::body::{self, Meta};
 use crate::confirm::{self, Answer, Preset};
 use crate::error::{CliError, Result};
-use crate::lang::Lang;
+use crate::lang::{Lang, tr};
 use crate::log;
 use crate::oauth;
 use crate::platform::Platform;
@@ -31,9 +31,17 @@ pub fn youtube_upload(
     let resp = yt.upload_video(video, req, notify)?;
     let vid = resp["id"]
         .as_str()
-        .ok_or_else(|| CliError::api("업로드 응답에 영상 ID가 없습니다"))?
+        .ok_or_else(|| {
+            CliError::api(tr(
+                "업로드 응답에 영상 ID가 없습니다",
+                "The upload response has no video ID",
+            ))
+        })?
         .to_string();
-    log(&format!("업로드 완료: {vid}"));
+    log(&tr(
+        format!("업로드 완료: {vid}"),
+        format!("Upload complete: {vid}"),
+    ));
 
     let mut result = Map::new();
     result.insert("video_id".into(), json!(vid));
@@ -55,14 +63,20 @@ pub fn youtube_upload(
     );
 
     if let Some(t) = thumb {
-        log("처리가 끝나길 기다린 뒤 썸네일을 넣습니다…");
+        log(&tr(
+            "처리가 끝나길 기다린 뒤 썸네일을 넣습니다…",
+            "Waiting for processing to finish before setting the thumbnail…",
+        ));
         let state = yt.wait_processed(&vid, thumb_wait);
         match yt.set_thumbnail(&vid, t) {
             Ok(()) => {
                 result.insert("thumbnail".into(), json!("set"));
             }
             Err(e) => {
-                log(&format!("경고: 썸네일 설정 실패 — {e}"));
+                crate::warn(&tr(
+                    format!("썸네일 설정 실패 — {e}"),
+                    format!("Failed to set the thumbnail - {e}"),
+                ));
                 result.insert(
                     "thumbnail".into(),
                     json!(format!("error (processing={state}): {e}")),
@@ -75,10 +89,12 @@ pub fn youtube_upload(
 
 /// `publish` 의 YouTube 요청 본문. 설명은 캡션을 쓴다.
 fn youtube_request(job: &Job) -> Result<Value> {
-    let title = job
-        .title
-        .clone()
-        .ok_or_else(|| CliError::usage("YouTube 에 올리려면 --title 이 필요합니다"))?;
+    let title = job.title.clone().ok_or_else(|| {
+        CliError::usage(tr(
+            "YouTube 에 올리려면 --title 이 필요합니다",
+            "--title is required to publish to YouTube",
+        ))
+    })?;
     let meta = Meta {
         title,
         description: job.caption.clone(),
@@ -88,9 +104,10 @@ fn youtube_request(job: &Job) -> Result<Value> {
             .clone()
             .or_else(|| job.privacy.clone())
             .ok_or_else(|| {
-                CliError::usage(
+                CliError::usage(tr(
                     "YouTube 에 올리려면 --privacy (또는 --privacy-youtube) 가 필요합니다",
-                )
+                    "--privacy (or --privacy-youtube) is required to publish to YouTube",
+                ))
             })?,
         synthetic: job.synthetic,
         ..Meta::default()
@@ -104,8 +121,13 @@ fn tiktok_privacy(job: &Job) -> Result<Option<&'static str>> {
         return Ok(None);
     };
     confirm::map_privacy(cli).map(Some).ok_or_else(|| {
-        CliError::usage(format!(
-            "틱톡은 공개 범위 {cli} 를 지원하지 않습니다. --privacy-tiktok (public|private|friends|followers) 로 지정하세요"
+        CliError::usage(tr(
+            format!(
+                "틱톡은 공개 범위 {cli} 를 지원하지 않습니다. --privacy-tiktok (public|private|friends|followers) 로 지정하세요"
+            ),
+            format!(
+                "TikTok does not support privacy {cli}. Set it with --privacy-tiktok (public|private|friends|followers)"
+            ),
         ))
     })
 }
@@ -114,8 +136,9 @@ fn tiktok_cover_ms(job: &Job) -> Result<Option<u64>> {
     match job.cover_sec {
         None => Ok(None),
         Some(s) if s.is_finite() && s >= 0.0 => Ok(Some((s * 1000.0).round() as u64)),
-        Some(s) => Err(CliError::usage(format!(
-            "--cover-time 은 0 이상의 초여야 합니다: {s}"
+        Some(s) => Err(CliError::usage(tr(
+            format!("--cover-time 은 0 이상의 초여야 합니다: {s}"),
+            format!("--cover-time must be 0 seconds or more: {s}"),
         ))),
     }
 }
@@ -123,8 +146,11 @@ fn tiktok_cover_ms(job: &Job) -> Result<Option<u64>> {
 fn check_tiktok_caption(job: &Job) -> Result<()> {
     let n = job.caption.chars().count();
     if n > TIKTOK_CAPTION_MAX {
-        return Err(CliError::usage(format!(
-            "틱톡 캡션은 {TIKTOK_CAPTION_MAX}자 이하여야 합니다 (현재 {n}자)"
+        return Err(CliError::usage(tr(
+            format!("틱톡 캡션은 {TIKTOK_CAPTION_MAX}자 이하여야 합니다 (현재 {n}자)"),
+            format!(
+                "The TikTok caption must be at most {TIKTOK_CAPTION_MAX} characters (currently {n})"
+            ),
         )));
     }
     Ok(())
@@ -146,7 +172,10 @@ pub fn dry_run(job: &Job, platforms: &[Platform]) -> Result<Value> {
                     "privacy_level": tiktok_privacy(job)?,
                     "aigc": job.synthetic,
                     "cover_ms": tiktok_cover_ms(job)?,
-                    "note": "댓글·듀엣·스티치·광고 콘텐츠 설정은 게시 직전에 터미널에서 묻습니다",
+                    "note": tr(
+                        "댓글·듀엣·스티치·광고 콘텐츠 설정은 게시 직전에 터미널에서 묻습니다",
+                        "Comment, duet, stitch and commercial-content settings are asked in the terminal just before posting",
+                    ),
                 })
             }
         };
@@ -182,16 +211,17 @@ impl Target for YouTubeTarget {
         if let Some(t) = &job.thumbnail
             && !t.is_file()
         {
-            return Err(CliError::usage(format!(
-                "썸네일 파일이 없습니다: {}",
-                t.display()
+            return Err(CliError::usage(tr(
+                format!("썸네일 파일이 없습니다: {}", t.display()),
+                format!("Thumbnail file not found: {}", t.display()),
             )));
         }
         let token = oauth::access_token(&self.http, &job.profile)?;
         let yt = YouTube::new(self.http.clone(), token);
         let ch = yt.check_channel(job.expect_channel.as_deref())?;
         log(&format!(
-            "YouTube 채널: {} ({})",
+            "{} {} ({})",
+            tr("YouTube 채널:", "YouTube channel:"),
             ch["channel_title"].as_str().unwrap_or(""),
             ch["channel_id"].as_str().unwrap_or("")
         ));
@@ -200,10 +230,7 @@ impl Target for YouTubeTarget {
     }
 
     fn publish(&self, job: &Job) -> Result<Map<String, Value>> {
-        let (_, req, ch) = self
-            .ready
-            .as_ref()
-            .ok_or_else(|| CliError::usage("사전 검사 없이 올릴 수 없습니다"))?;
+        let (_, req, ch) = self.ready.as_ref().ok_or_else(no_preflight)?;
         // 사전 검사 뒤 틱톡 확인을 기다리는 동안 토큰이 만료될 수 있으니, 올리기 직전에 다시 받는다(필요하면 갱신)
         let yt = YouTube::new(
             self.http.clone(),
@@ -252,6 +279,13 @@ impl TikTokTarget {
     }
 }
 
+fn no_preflight() -> CliError {
+    CliError::usage(tr(
+        "사전 검사 없이 올릴 수 없습니다",
+        "Cannot upload without a preflight check",
+    ))
+}
+
 /// 업로드는 끝났다. 틱톡이 게시 실패로 알리면 실패(code 4)다.
 /// 상태 조회만 오류로 끝났으면 결과를 모를 뿐이므로 성공으로 보고하되 상태는 "unknown" 이다.
 fn tiktok_result(
@@ -265,13 +299,19 @@ fn tiktok_result(
     match outcome {
         PollOutcome::Done(s) => m.extend(s),
         PollOutcome::Failed(reason) => {
-            return Err(CliError::api(format!(
-                "틱톡 게시 실패: {reason} (publish_id: {publish_id})"
+            return Err(CliError::api(tr(
+                format!("틱톡 게시 실패: {reason} (publish_id: {publish_id})"),
+                format!("TikTok post failed: {reason} (publish_id: {publish_id})"),
             )));
         }
         PollOutcome::Unknown(why) => {
-            log(&format!(
-                "경고: 틱톡 게시 상태를 확인하지 못했습니다 — {why} (업로드는 끝났습니다. 앱에서 확인하세요)"
+            crate::warn(&tr(
+                format!(
+                    "틱톡 게시 상태를 확인하지 못했습니다 — {why} (업로드는 끝났습니다. 앱에서 확인하세요)"
+                ),
+                format!(
+                    "Could not check the TikTok post status - {why} (the upload finished; check in the app)"
+                ),
             ));
             m.insert("status".into(), json!("unknown"));
         }
@@ -287,9 +327,10 @@ impl Target for TikTokTarget {
     fn preflight(&mut self, job: &Job) -> Result<Prepared> {
         // 틱톡은 게시마다 사람이 확인해야 한다. 네트워크를 쓰기 전에 막는다.
         if !self.is_tty {
-            return Err(CliError::usage(
+            return Err(CliError::usage(tr(
                 "틱톡은 게시마다 터미널 확인이 필요합니다. 무인 실행에서는 --to youtube 로 틱톡을 빼세요",
-            ));
+                "TikTok requires terminal confirmation for every post. For unattended runs, leave TikTok out with --to youtube",
+            )));
         }
         check_tiktok_caption(job)?;
 
@@ -301,22 +342,35 @@ impl Target for TikTokTarget {
         if let Some(expect) = &job.expect_tiktok
             && expect.trim_start_matches('@') != info.username
         {
-            return Err(CliError::channel(format!(
-                "틱톡 계정 불일치: 로그인 계정 @{}, 기대 {expect}",
-                info.username
+            return Err(CliError::channel(tr(
+                format!(
+                    "틱톡 계정 불일치: 로그인 계정 @{}, 기대 {expect}",
+                    info.username
+                ),
+                format!(
+                    "TikTok account mismatch: signed in as @{}, expected {expect}",
+                    info.username
+                ),
             )));
         }
         if info.privacy_options.is_empty() {
-            return Err(CliError::api(
+            return Err(CliError::api(tr(
                 "틱톡이 허용하는 공개 범위가 없습니다. 지금은 이 계정으로 게시할 수 없습니다",
-            ));
+                "TikTok allows no privacy level for this account, so it cannot post right now",
+            )));
         }
         if let Some(d) = job.duration_sec
             && d > info.max_duration_sec as f64
         {
-            return Err(CliError::usage(format!(
-                "영상이 틱톡 최대 길이({}초)를 넘습니다: {d:.0}초",
-                info.max_duration_sec
+            return Err(CliError::usage(tr(
+                format!(
+                    "영상이 틱톡 최대 길이({}초)를 넘습니다: {d:.0}초",
+                    info.max_duration_sec
+                ),
+                format!(
+                    "The video exceeds TikTok's maximum length ({}s): {d:.0}s",
+                    info.max_duration_sec
+                ),
             )));
         }
 
@@ -357,10 +411,7 @@ impl Target for TikTokTarget {
     }
 
     fn publish(&self, job: &Job) -> Result<Map<String, Value>> {
-        let (username, tt, settings) = self
-            .ready
-            .as_ref()
-            .ok_or_else(|| CliError::usage("사전 검사 없이 올릴 수 없습니다"))?;
+        let (username, tt, settings) = self.ready.as_ref().ok_or_else(no_preflight)?;
         let publish_id = tt.publish(&job.video, settings)?;
         log(&match self.lang {
             Lang::Ko => format!("틱톡 업로드 완료: {publish_id} — 게시 상태를 확인합니다…"),

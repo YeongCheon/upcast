@@ -1,4 +1,5 @@
 //! 업로드 대상 플랫폼.
+use crate::lang::tr;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, clap::ValueEnum)]
 pub enum Platform {
@@ -25,11 +26,17 @@ pub fn parse_list(s: &str) -> Result<Vec<Platform>, String> {
         .filter(|n| !n.is_empty())
         .collect();
     if names.is_empty() {
-        return Err("플랫폼을 하나 이상 고른다 (youtube, tiktok)".to_string());
+        return Err(tr(
+            "플랫폼을 하나 이상 고른다 (youtube, tiktok)",
+            "Choose at least one platform (youtube, tiktok)",
+        ));
     }
     for name in &names {
         if !Platform::ALL.iter().any(|p| p.as_str() == *name) {
-            return Err(format!("알 수 없는 플랫폼: {name} (youtube, tiktok)"));
+            return Err(tr(
+                format!("알 수 없는 플랫폼: {name} (youtube, tiktok)"),
+                format!("Unknown platform: {name} (youtube, tiktok)"),
+            ));
         }
     }
     Ok(Platform::ALL
@@ -55,7 +62,7 @@ mod tests {
         let err = parse_list("instagram").unwrap_err();
         assert!(
             err.contains("instagram"),
-            "메시지에 이름이 있어야 한다: {err}"
+            "the message should contain the name: {err}"
         );
     }
 

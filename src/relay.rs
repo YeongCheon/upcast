@@ -4,7 +4,7 @@
 //! `http://127.0.0.1:{port}/?h=..&state=..` 로 돌려보내고 → CLI 가 `h` 와 PKCE verifier 로 `{base}/redeem` 에서 토큰을 받는다.
 use crate::config;
 use crate::error::{CliError, Result};
-use crate::lang::Lang;
+use crate::lang::{Lang, tr};
 use crate::log;
 use crate::oauth::{self, Token};
 use crate::platform::Platform;
@@ -35,16 +35,21 @@ pub fn parse_relay_callback(
     let target = request_line
         .split_whitespace()
         .nth(1)
-        .ok_or("잘못된 요청")?;
+        .ok_or_else(|| tr("잘못된 요청", "Malformed request"))?;
     let u = url::Url::parse(&format!("http://localhost{target}")).map_err(|e| e.to_string())?;
     let q: std::collections::HashMap<_, _> = u.query_pairs().into_owned().collect();
     if let Some(e) = q.get("error") {
-        return Err(format!("로그인이 취소되었거나 거부되었습니다: {e}"));
+        return Err(tr(
+            format!("로그인이 취소되었거나 거부되었습니다: {e}"),
+            format!("Login was cancelled or denied: {e}"),
+        ));
     }
     if q.get("state").map(String::as_str) != Some(state) {
-        return Err("state 값이 맞지 않습니다".into());
+        return Err(tr("state 값이 맞지 않습니다", "State value mismatch"));
     }
-    q.get("h").cloned().ok_or_else(|| "h 가 없습니다".into())
+    q.get("h")
+        .cloned()
+        .ok_or_else(|| tr("h 가 없습니다", "Missing parameter h"))
 }
 
 pub fn start_url(
@@ -68,8 +73,10 @@ pub fn token_from_tiktok(v: &Value) -> std::result::Result<Token, String> {
     let access = v["access_token"]
         .as_str()
         .filter(|s| !s.is_empty())
-        .ok_or("access_token 이 없습니다")?;
-    let expires_in = v["expires_in"].as_i64().ok_or("expires_in 이 없습니다")?;
+        .ok_or_else(|| tr("access_token 이 없습니다", "Missing access_token"))?;
+    let expires_in = v["expires_in"]
+        .as_i64()
+        .ok_or_else(|| tr("expires_in 이 없습니다", "Missing expires_in"))?;
     let expiry = Utc::now() + Duration::seconds(expires_in);
     Ok(Token {
         token: Some(access.to_string()),
@@ -110,7 +117,10 @@ fn read_relay_json(r: reqwest::blocking::Response) -> std::result::Result<Value,
 /// 브라우저로 로그인해 새 틱톡 토큰을 받고 저장한다.
 pub fn login(http: &reqwest::blocking::Client, platform: Platform, profile: &str) -> Result<Token> {
     if platform != Platform::Tiktok {
-        return Err(CliError::usage("중계 로그인은 tiktok 에만 쓴다"));
+        return Err(CliError::usage(tr(
+            "중계 로그인은 tiktok 에만 쓴다",
+            "Relay login is only used for tiktok",
+        )));
     }
     config::token_path(platform, profile)?; // 프로필 이름을 브라우저를 열기 전에 검사한다.
     let base = auth_base();
@@ -146,18 +156,37 @@ pub fn login(http: &reqwest::blocking::Client, platform: Platform, profile: &str
         .send()
         .map_err(|e| e.to_string())
         .and_then(read_relay_json)
-        .map_err(|e| CliError::auth(format!("토큰 교환 실패: {e}")))?;
-    let mut token =
-        token_from_tiktok(&resp).map_err(|e| CliError::auth(format!("토큰 응답 오류: {e}")))?;
+        .map_err(|e| {
+            CliError::auth(tr(
+                format!("토큰 교환 실패: {e}"),
+                format!("Token exchange failed: {e}"),
+            ))
+        })?;
+    let mut token = token_from_tiktok(&resp).map_err(|e| {
+        CliError::auth(tr(
+            format!("토큰 응답 오류: {e}"),
+            format!("Invalid token response: {e}"),
+        ))
+    })?;
 
     // 계정 이름은 video.publish 로 부르는 creator_info 의 username 이다 (user.info.basic 만으로는 비어 있다).
     let access = token.token.clone().unwrap_or_default();
     match TikTok::new(http.clone(), access).creator_info() {
         Ok(c) => token.account_name = Some(c.username),
-        Err(e) => log(&format!("경고: 계정 이름을 가져오지 못했습니다 — {e}")),
+        Err(e) => log(&tr(
+            format!("경고: 계정 이름을 가져오지 못했습니다 — {e}"),
+            format!("Warning: could not fetch the account name - {e}"),
+        )),
     }
     oauth::save_token(platform, profile, &token)?;
     Ok(token)
+}
+
+fn refresh_failed(relogin: &str, e: &str) -> CliError {
+    CliError::auth(tr(
+        format!("{relogin} (토큰 갱신 실패: {e})"),
+        format!("{relogin} (token refresh failed: {e})"),
+    ))
 }
 
 /// 저장된 틱톡 토큰을 읽고, 만료됐으면 Worker 로 갱신해서 액세스 토큰을 돌려준다.
@@ -167,9 +196,15 @@ pub fn access_token(
     profile: &str,
 ) -> Result<String> {
     config::token_path(platform, profile)?;
-    let relogin = format!(
-        "로그인이 필요합니다: upcast auth --platform {} --profile {profile}",
-        platform.as_str()
+    let relogin = tr(
+        format!(
+            "로그인이 필요합니다: upcast auth --platform {} --profile {profile}",
+            platform.as_str()
+        ),
+        format!(
+            "Login required: upcast auth --platform {} --profile {profile}",
+            platform.as_str()
+        ),
     );
     let token = oauth::load_token(platform, profile)
         .ok()
@@ -187,9 +222,8 @@ pub fn access_token(
         .send()
         .map_err(|e| e.to_string())
         .and_then(read_relay_json)
-        .map_err(|e| CliError::auth(format!("{relogin} (토큰 갱신 실패: {e})")))?;
-    let mut new = token_from_tiktok(&resp)
-        .map_err(|e| CliError::auth(format!("{relogin} (토큰 갱신 실패: {e})")))?;
+        .map_err(|e| refresh_failed(&relogin, &e))?;
+    let mut new = token_from_tiktok(&resp).map_err(|e| refresh_failed(&relogin, &e))?;
     new.refresh_token = new.refresh_token.or(Some(refresh));
     new.account_id = new.account_id.or(token.account_id);
     new.account_name = token.account_name;

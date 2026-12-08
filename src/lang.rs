@@ -39,6 +39,14 @@ impl Lang {
     }
 }
 
+/// 현재 언어(`UPCAST_LANG`)에 맞는 문자열을 만든다. 영어가 기본.
+pub fn tr(ko: impl Into<String>, en: impl Into<String>) -> String {
+    match Lang::detect() {
+        Lang::Ko => ko.into(),
+        Lang::En => en.into(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -60,5 +68,16 @@ mod tests {
         assert_eq!(Lang::from_setting("en_US.UTF-8"), Lang::En);
         assert_eq!(Lang::from_setting("C"), Lang::En);
         assert_eq!(Lang::from_setting(""), Lang::En);
+    }
+
+    #[test]
+    fn tr_matches_detect() {
+        // 환경 변수는 건드리지 않고, 현재 감지된 언어와 일치하는지만 본다.
+        let expected = match Lang::detect() {
+            Lang::Ko => "한",
+            Lang::En => "en",
+        };
+        assert_eq!(tr("한", "en"), expected);
+        assert_eq!(tr(String::from("한"), String::from("en")), expected);
     }
 }
