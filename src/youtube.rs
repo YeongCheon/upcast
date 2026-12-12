@@ -1,5 +1,5 @@
 //! YouTube Data API v3 호출. 필요한 엔드포인트만 직접 부른다.
-use crate::body::video_urls;
+use crate::body::{iso_duration_seconds, video_urls};
 use crate::error::{CliError, Result};
 use crate::lang::{Lang, tr};
 use crate::log;
@@ -8,6 +8,7 @@ use reqwest::StatusCode;
 use reqwest::blocking::{Client, RequestBuilder, Response};
 use reqwest::header::{CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, LOCATION};
 use serde_json::{Map, Value, json};
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
@@ -87,6 +88,48 @@ pub fn next_offset(range: Option<&str>) -> u64 {
         .map_or(0, |n| n + 1)
 }
 
+/// 통계 문자열(`"1200"`)을 정수로. 없거나 숫자가 아니면 `null`.
+fn count(v: &Value) -> Value {
+    v.as_str()
+        .and_then(|s| s.parse::<u64>().ok())
+        .map_or(Value::Null, Value::from)
+}
+
+/// `videos.list` 항목 하나 → 목록 출력용 항목. 없는 값은 `null`.
+pub fn video_entry(v: &Value) -> Value {
+    let id = v["id"].as_str().unwrap_or_default();
+    let stat = &v["statistics"];
+    let mut m = Map::new();
+    m.insert("video_id".into(), json!(id));
+    m.insert("title".into(), v["snippet"]["title"].clone());
+    m.insert("published_at".into(), v["snippet"]["publishedAt"].clone());
+    m.insert("privacy".into(), v["status"]["privacyStatus"].clone());
+    m.insert("publish_at".into(), v["status"]["publishAt"].clone());
+    m.insert(
+        "duration_seconds".into(),
+        v["contentDetails"]["duration"]
+            .as_str()
+            .and_then(iso_duration_seconds)
+            .map_or(Value::Null, Value::from),
+    );
+    m.insert("views".into(), count(&stat["viewCount"]));
+    m.insert("likes".into(), count(&stat["likeCount"]));
+    m.insert("comments".into(), count(&stat["commentCount"]));
+    m.extend(video_urls(id));
+    Value::Object(m)
+}
+
+/// `ids` 순서(재생목록 순서)대로 항목을 만든다. `items` 에 없는 ID(삭제·비공개로 사라진 영상)는 건너뛴다.
+fn entries_in_order(ids: &[String], items: &[Value]) -> Vec<Value> {
+    let by_id: HashMap<&str, &Value> = items
+        .iter()
+        .filter_map(|it| Some((it["id"].as_str()?, it)))
+        .collect();
+    ids.iter()
+        .filter_map(|id| by_id.get(id.as_str()).map(|it| video_entry(it)))
+        .collect()
+}
+
 impl YouTube {
     pub fn new(http: Client, token: String) -> Self {
         Self { http, token }
@@ -130,6 +173,63 @@ impl YouTube {
             )));
         }
         Ok(ch)
+    }
+
+    /// 채널의 업로드 재생목록 ID. 업로드가 없는 채널은 `None`.
+    fn uploads_playlist(&self) -> Result<Option<String>> {
+        let v = self.get("channels", &[("part", "contentDetails"), ("mine", "true")])?;
+        Ok(
+            v["items"][0]["contentDetails"]["relatedPlaylists"]["uploads"]
+                .as_str()
+                .map(String::from),
+        )
+    }
+
+    /// 채널 영상을 최신순으로 `limit`개까지. 재생목록 순서를 따른다.
+    pub fn list_videos(&self, limit: usize) -> Result<Vec<Value>> {
+        let Some(playlist) = self.uploads_playlist()? else {
+            return Ok(vec![]);
+        };
+        let mut ids: Vec<String> = Vec::new();
+        let mut token: Option<String> = None;
+        while ids.len() < limit {
+            let mut q = vec![
+                ("part", "contentDetails"),
+                ("playlistId", playlist.as_str()),
+                ("maxResults", "50"),
+            ];
+            if let Some(t) = &token {
+                q.push(("pageToken", t));
+            }
+            let page = self.get("playlistItems", &q)?;
+            ids.extend(
+                page["items"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|it| it["contentDetails"]["videoId"].as_str())
+                    .map(String::from),
+            );
+            token = page["nextPageToken"].as_str().map(String::from);
+            if token.is_none() {
+                break;
+            }
+        }
+        ids.truncate(limit);
+
+        let mut items: Vec<Value> = Vec::new();
+        for chunk in ids.chunks(50) {
+            let joined = chunk.join(",");
+            let v = self.get(
+                "videos",
+                &[
+                    ("part", "snippet,status,statistics,contentDetails"),
+                    ("id", &joined),
+                ],
+            )?;
+            items.extend(v["items"].as_array().cloned().unwrap_or_default());
+        }
+        Ok(entries_in_order(&ids, &items))
     }
 
     fn video(&self, id: &str, part: &str) -> Result<Value> {
@@ -376,5 +476,80 @@ mod tests {
             api_error(StatusCode::UNAUTHORIZED, "{}").code,
             crate::error::EXIT_AUTH
         );
+    }
+
+    fn full_item() -> Value {
+        json!({
+            "id": "vid1",
+            "snippet": {"title": "제목", "publishedAt": "2026-01-02T03:04:05Z"},
+            "status": {"privacyStatus": "public"},
+            "contentDetails": {"duration": "PT1M5S"},
+            "statistics": {"viewCount": "1200", "likeCount": "30", "commentCount": "4"}
+        })
+    }
+
+    #[test]
+    fn video_entry_full() {
+        let e = video_entry(&full_item());
+        assert_eq!(e["video_id"], "vid1");
+        assert_eq!(e["title"], "제목");
+        assert_eq!(e["published_at"], "2026-01-02T03:04:05Z");
+        assert_eq!(e["privacy"], "public");
+        assert_eq!(e["publish_at"], Value::Null);
+        assert_eq!(e["duration_seconds"], 65);
+        assert_eq!(e["views"], 1200);
+        assert_eq!(e["likes"], 30);
+        assert_eq!(e["comments"], 4);
+        assert_eq!(e["url"], "https://www.youtube.com/watch?v=vid1");
+        assert_eq!(e["shorts_url"], "https://www.youtube.com/shorts/vid1");
+    }
+
+    #[test]
+    fn video_entry_without_statistics_is_null_not_zero() {
+        let mut v = full_item();
+        v.as_object_mut().unwrap().remove("statistics");
+        let e = video_entry(&v);
+        assert_eq!(e["views"], Value::Null);
+        assert_eq!(e["likes"], Value::Null);
+        assert_eq!(e["comments"], Value::Null);
+    }
+
+    #[test]
+    fn video_entry_hidden_likes_is_null() {
+        let mut v = full_item();
+        v["statistics"].as_object_mut().unwrap().remove("likeCount");
+        let e = video_entry(&v);
+        assert_eq!(e["likes"], Value::Null);
+        assert_eq!(e["views"], 1200);
+    }
+
+    #[test]
+    fn video_entry_scheduled() {
+        let mut v = full_item();
+        v["status"] = json!({"privacyStatus": "private", "publishAt": "2026-03-01T09:00:00Z"});
+        let e = video_entry(&v);
+        assert_eq!(e["privacy"], "private");
+        assert_eq!(e["publish_at"], "2026-03-01T09:00:00Z");
+    }
+
+    #[test]
+    fn video_entry_bad_duration_is_null() {
+        let mut v = full_item();
+        v["contentDetails"] = json!({});
+        assert_eq!(video_entry(&v)["duration_seconds"], Value::Null);
+    }
+
+    #[test]
+    fn entries_follow_playlist_order_and_skip_missing() {
+        let item = |id: &str| json!({"id": id, "snippet": {"title": id}});
+        let ids: Vec<String> = ["c", "gone", "a", "b"].map(String::from).to_vec();
+        // videos.list 는 순서를 보장하지 않고, 삭제된 영상은 빠진다.
+        let items = vec![item("a"), item("b"), item("c")];
+        let out = entries_in_order(&ids, &items);
+        let got: Vec<&str> = out
+            .iter()
+            .map(|e| e["video_id"].as_str().unwrap())
+            .collect();
+        assert_eq!(got, ["c", "a", "b"]);
     }
 }

@@ -122,6 +122,17 @@ enum Cmd {
     Upload(Box<UploadArgs>),
     /// Publish a video to several platforms (YouTube, TikTok) at once; TikTok asks for confirmation in the terminal just before posting
     Publish(Box<PublishArgs>),
+    /// List videos on the signed-in channel, newest first
+    Videos {
+        #[command(flatten)]
+        p: Profile,
+        /// Maximum number of videos (1-500)
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+        /// Abort unless the signed-in channel has this ID
+        #[arg(long)]
+        expect_channel: Option<String>,
+    },
     /// Show the status of a video
     Status {
         #[command(flatten)]
@@ -310,6 +321,27 @@ fn check_auth_args(a: &AuthArgs) -> Result<()> {
         )));
     }
     Ok(())
+}
+
+/// `videos --limit` 범위 검사. 네트워크 호출 전에 한다.
+fn check_videos_limit(limit: usize) -> Result<()> {
+    if (1..=500).contains(&limit) {
+        return Ok(());
+    }
+    Err(CliError::usage(lang::tr(
+        format!("--limit 는 1~500 사이여야 합니다 (받은 값: {limit})"),
+        format!("--limit must be between 1 and 500 (got {limit})"),
+    )))
+}
+
+fn videos(profile: &str, limit: usize, expect: Option<&str>) -> Result<Value> {
+    check_videos_limit(limit)?;
+    let yt = signed_in(profile)?;
+    let ch = yt.check_channel(expect)?;
+    let list = yt.list_videos(limit)?;
+    let mut m = ch;
+    m.insert("videos".into(), Value::Array(list));
+    Ok(with_profile(profile, m))
 }
 
 fn with_profile(profile: &str, mut m: Map<String, Value>) -> Value {
@@ -578,6 +610,11 @@ fn run_single(cmd: Cmd) -> Result<Value> {
         },
         Cmd::Profiles => Ok(profiles::list_default()),
         Cmd::Upload(a) => upload(&a),
+        Cmd::Videos {
+            p,
+            limit,
+            expect_channel,
+        } => videos(&p.profile, limit, expect_channel.as_deref()),
         Cmd::Status { p, video_id } => Ok(Value::Object(
             signed_in(&p.profile)?.video_status(&video_id)?,
         )),
@@ -693,5 +730,32 @@ mod tests {
             panic!("Upload 여야 함")
         };
         assert_eq!(a.privacy.as_str(), "private");
+    }
+
+    #[test]
+    fn videos_limit_range() {
+        for ok in [1, 50, 500] {
+            assert!(check_videos_limit(ok).is_ok(), "{ok}");
+        }
+        for bad in [0, 501, 10_000] {
+            let e = check_videos_limit(bad).unwrap_err();
+            assert_eq!(e.code, 2, "{bad}");
+            assert!(e.msg.contains("--limit"), "{}", e.msg);
+        }
+    }
+
+    #[test]
+    fn videos_args_defaults() {
+        let cli = Cli::try_parse_from(["upcast", "videos", "--profile", "p"]).unwrap();
+        let Cmd::Videos {
+            limit,
+            expect_channel,
+            ..
+        } = cli.cmd
+        else {
+            panic!("Videos 여야 함")
+        };
+        assert_eq!(limit, 50);
+        assert!(expect_channel.is_none());
     }
 }

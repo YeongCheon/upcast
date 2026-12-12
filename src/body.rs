@@ -123,6 +123,45 @@ pub fn build_body(m: &Meta) -> Result<Value, String> {
     Ok(json!({ "snippet": snippet, "status": status }))
 }
 
+/// ISO 8601 길이(`PT1M5S`, `P0D` 등) → 초. 정수 단위만 받고, 모르는 형식은 `None`.
+pub fn iso_duration_seconds(s: &str) -> Option<u64> {
+    let rest = s.strip_prefix('P')?;
+    let (date, time) = match rest.split_once('T') {
+        Some((d, t)) => (d, Some(t)),
+        None => (rest, None),
+    };
+    if date.is_empty() && time.is_none_or(str::is_empty) {
+        return None;
+    }
+    let date = duration_part(date, &[('W', 604_800), ('D', 86_400)])?;
+    let time = match time {
+        Some(t) => duration_part(t, &[('H', 3600), ('M', 60), ('S', 1)])?,
+        None => 0,
+    };
+    date.checked_add(time)
+}
+
+/// `1H2M3S` 같은 조각을 단위 순서대로 읽어 초로 더한다. 순서가 어긋나거나 알 수 없는 단위면 `None`.
+fn duration_part(s: &str, units: &[(char, u64)]) -> Option<u64> {
+    let mut total = 0u64;
+    let mut num = String::new();
+    let mut next = 0;
+    for c in s.chars() {
+        if c.is_ascii_digit() {
+            num.push(c);
+            continue;
+        }
+        let idx = units.iter().position(|(u, _)| *u == c)?;
+        if idx < next || num.is_empty() {
+            return None;
+        }
+        total = total.checked_add(num.parse::<u64>().ok()?.checked_mul(units[idx].1)?)?;
+        num.clear();
+        next = idx + 1;
+    }
+    num.is_empty().then_some(total)
+}
+
 pub fn video_urls(video_id: &str) -> Map<String, Value> {
     let mut m = Map::new();
     m.insert(
@@ -285,5 +324,20 @@ mod tests {
         let u = video_urls("abc");
         assert_eq!(u["url"], "https://www.youtube.com/watch?v=abc");
         assert_eq!(u["shorts_url"], "https://www.youtube.com/shorts/abc");
+    }
+
+    #[test]
+    fn iso_durations() {
+        assert_eq!(iso_duration_seconds("PT19S"), Some(19));
+        assert_eq!(iso_duration_seconds("PT1M5S"), Some(65));
+        assert_eq!(iso_duration_seconds("PT1H"), Some(3600));
+        assert_eq!(iso_duration_seconds("PT1H2M3S"), Some(3723));
+        assert_eq!(iso_duration_seconds("P1DT1S"), Some(86401));
+        assert_eq!(iso_duration_seconds("P0D"), Some(0));
+        for bad in [
+            "", "P", "PT", "19S", "PT5", "PTS", "PT1X", "PT-1S", "PT1S2M", "P1H",
+        ] {
+            assert_eq!(iso_duration_seconds(bad), None, "{bad}");
+        }
     }
 }
