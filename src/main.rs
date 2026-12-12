@@ -3,6 +3,7 @@
 //! 결과는 stdout 에 JSON 한 개, 진행 상황·경고는 stderr.
 //! 종료 코드: 0 성공, 2 입력 오류, 3 다시 로그인 필요, 4 API 오류, 5 채널(계정) 불일치,
 //! 6 일부만 성공 (`publish` 에서 일부 플랫폼만 올라감).
+mod analytics;
 mod body;
 mod config;
 mod confirm;
