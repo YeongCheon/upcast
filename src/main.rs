@@ -65,6 +65,15 @@ struct PlatformProfile {
     platform: Platform,
 }
 
+#[derive(Args)]
+struct AuthArgs {
+    #[command(flatten)]
+    p: PlatformProfile,
+    /// Also allow reading YouTube Analytics (views, watch time, audience retention) for this profile
+    #[arg(long)]
+    analytics: bool,
+}
+
 #[derive(Clone, Copy, ValueEnum)]
 enum Privacy {
     Private,
@@ -104,7 +113,7 @@ impl TiktokPrivacy {
 #[derive(Subcommand)]
 enum Cmd {
     /// Sign in through the browser and choose a channel
-    Auth(PlatformProfile),
+    Auth(AuthArgs),
     /// Show the signed-in channel or account
     Whoami(PlatformProfile),
     /// List saved profiles and their per-platform accounts (no network access)
@@ -290,6 +299,17 @@ fn youtube_identity(profile: &str, yt: &YouTube) -> Result<Value> {
         text("channel_title"),
     )?;
     Ok(with_profile(profile, ch))
+}
+
+/// `auth` 인자 조합 검사: `--analytics` 는 YouTube 전용이다.
+fn check_auth_args(a: &AuthArgs) -> Result<()> {
+    if a.analytics && a.p.platform != Platform::Youtube {
+        return Err(CliError::usage(lang::tr(
+            "--analytics 는 YouTube 에서만 쓸 수 있습니다",
+            "--analytics is only available for YouTube",
+        )));
+    }
+    Ok(())
 }
 
 fn with_profile(profile: &str, mut m: Map<String, Value>) -> Value {
@@ -518,23 +538,38 @@ fn run_single(cmd: Cmd) -> Result<Value> {
     match cmd {
         Cmd::Publish(_) => unreachable!("run 이 먼저 처리한다"),
         Cmd::Auth(a) => {
+            check_auth_args(&a)?;
+            let profile = &a.p.p.profile;
             let http = http()?;
-            match a.platform {
+            match a.p.platform {
                 Platform::Youtube => {
                     let client = config::load_client()?;
-                    let token = oauth::login(&http, &client, &a.p.profile, false)?;
+                    let token = oauth::login(&http, &client, profile, a.analytics)?;
+                    let analytics = token.has_analytics();
+                    if a.analytics && !analytics {
+                        warn(&lang::tr(
+                            "분석 권한이 허용되지 않았습니다. 분석을 쓰려면 다시 로그인해 「YouTube Analytics」 항목을 체크하세요",
+                            "Analytics access was not granted. To use analytics, sign in again and keep the YouTube Analytics box checked",
+                        ));
+                    }
                     let yt = YouTube::new(http, token.token.unwrap_or_default());
-                    youtube_identity(&a.p.profile, &yt)
+                    let mut v = youtube_identity(profile, &yt)?;
+                    v["analytics"] = json!(analytics);
+                    Ok(v)
                 }
                 Platform::Tiktok => {
-                    let token = relay::login(&http, a.platform, &a.p.profile)?;
+                    let token = relay::login(&http, a.p.platform, profile)?;
                     let tt = TikTok::new(http, token.token.unwrap_or_default());
-                    tiktok_identity(&a.p.profile, &tt)
+                    tiktok_identity(profile, &tt)
                 }
             }
         }
         Cmd::Whoami(a) => match a.platform {
-            Platform::Youtube => youtube_identity(&a.p.profile, &signed_in(&a.p.profile)?),
+            Platform::Youtube => {
+                let mut v = youtube_identity(&a.p.profile, &signed_in(&a.p.profile)?)?;
+                v["analytics"] = json!(oauth::load_youtube_token(&a.p.profile)?.has_analytics());
+                Ok(v)
+            }
             Platform::Tiktok => {
                 let http = http()?;
                 let token = relay::access_token(&http, a.platform, &a.p.profile)?;
@@ -614,6 +649,32 @@ mod tests {
         assert!(require_youtube_privacy(&a, &[Platform::Youtube]).is_ok());
         let a = parse_publish(&["--privacy-youtube", "unlisted"]).unwrap();
         assert!(require_youtube_privacy(&a, &[Platform::Youtube]).is_ok());
+    }
+
+    fn parse_auth(extra: &[&str]) -> AuthArgs {
+        let mut args = vec!["upcast", "auth", "--profile", "a"];
+        args.extend_from_slice(extra);
+        match Cli::try_parse_from(args).expect("auth 인자").cmd {
+            Cmd::Auth(a) => a,
+            _ => panic!("Auth 여야 함"),
+        }
+    }
+
+    #[test]
+    fn auth_analytics_flag_parses() {
+        assert!(!parse_auth(&[]).analytics);
+        assert!(parse_auth(&["--analytics"]).analytics);
+        assert!(parse_auth(&["--platform", "youtube", "--analytics"]).analytics);
+    }
+
+    #[test]
+    fn auth_analytics_is_youtube_only() {
+        assert!(check_auth_args(&parse_auth(&["--analytics"])).is_ok());
+        assert!(check_auth_args(&parse_auth(&["--platform", "tiktok"])).is_ok());
+        let a = parse_auth(&["--platform", "tiktok", "--analytics"]);
+        let e = check_auth_args(&a).unwrap_err();
+        assert_eq!(e.code, 2);
+        assert!(e.msg.contains("--analytics"), "{}", e.msg);
     }
 
     #[test]

@@ -72,6 +72,7 @@ fn describe(platform: Platform, t: &Token) -> Value {
         Platform::Youtube => json!({
             "channel_id": t.account_id,
             "channel_title": t.account_name,
+            "analytics": t.has_analytics(),
         }),
         Platform::Tiktok => json!({
             "open_id": t.account_id,
@@ -88,6 +89,7 @@ pub fn list_default() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::oauth::ANALYTICS_SCOPE;
     use std::fs;
 
     fn token(id: Option<&str>, name: Option<&str>) -> String {
@@ -96,6 +98,46 @@ mod tests {
             "account_id": id, "account_name": name,
         })
         .to_string()
+    }
+
+    fn token_with_scopes(scopes: &[&str]) -> String {
+        json!({
+            "token": "a", "refresh_token": "r", "expiry": null, "scopes": scopes,
+            "account_id": "id", "account_name": "n",
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn analytics_flag_follows_youtube_scopes_only() {
+        let d = dir("analytics");
+        fs::create_dir_all(d.join("youtube")).unwrap();
+        fs::create_dir_all(d.join("tiktok")).unwrap();
+        fs::write(
+            d.join("youtube/with.json"),
+            token_with_scopes(&[
+                "https://www.googleapis.com/auth/youtube.upload",
+                ANALYTICS_SCOPE,
+            ]),
+        )
+        .unwrap();
+        fs::write(
+            d.join("youtube/without.json"),
+            token_with_scopes(&["https://www.googleapis.com/auth/youtube.upload"]),
+        )
+        .unwrap();
+        fs::write(
+            d.join("tiktok/with.json"),
+            token_with_scopes(&[ANALYTICS_SCOPE]),
+        )
+        .unwrap();
+        let v = list(&d);
+        assert_eq!(v["profiles"][0]["profile"], "with");
+        assert_eq!(v["profiles"][0]["youtube"]["analytics"], true);
+        assert!(v["profiles"][0]["tiktok"].get("analytics").is_none());
+        assert_eq!(v["profiles"][1]["profile"], "without");
+        assert_eq!(v["profiles"][1]["youtube"]["analytics"], false);
+        fs::remove_dir_all(&d).unwrap();
     }
 
     fn dir(name: &str) -> std::path::PathBuf {
@@ -133,9 +175,9 @@ mod tests {
             v,
             json!({ "profiles": [
                 { "profile": "cooking",
-                  "youtube": { "channel_id": null, "channel_title": null } },
+                  "youtube": { "channel_id": null, "channel_title": null, "analytics": false } },
                 { "profile": "travel",
-                  "youtube": { "channel_id": "UC1", "channel_title": "여행" },
+                  "youtube": { "channel_id": "UC1", "channel_title": "여행", "analytics": false },
                   "tiktok": { "open_id": "oid", "username": "trip" } },
             ]})
         );

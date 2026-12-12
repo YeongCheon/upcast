@@ -66,8 +66,6 @@ impl Token {
     }
 
     /// 토큰이 YouTube Analytics 스코프를 갖고 있는지.
-    // TODO(analytics): `upcast analytics` 가 쓰기 시작하면 allow 를 지운다.
-    #[allow(dead_code)]
     pub fn has_analytics(&self) -> bool {
         self.scopes.iter().any(|s| s == ANALYTICS_SCOPE)
     }
@@ -252,7 +250,7 @@ pub fn login(
             format!("Token exchange failed: {e}"),
         ))
     })?;
-    let token = to_token(resp, None, None, client);
+    let token = exchanged_token(resp, client, analytics);
     save_token(Platform::Youtube, profile, &token)?;
     Ok(token)
 }
@@ -279,6 +277,15 @@ fn token_request(
             Err(_) => format!("HTTP {status}"),
         })
     }
+}
+
+/// 코드 교환 응답으로 토큰을 만든다. 응답에 `scope` 가 없으면 요청했던 스코프를 기록한다.
+fn exchanged_token(resp: TokenResponse, client: &Client, analytics: bool) -> Token {
+    let requested = requested_scopes(analytics)
+        .into_iter()
+        .map(String::from)
+        .collect();
+    to_token(resp, None, Some(requested), client)
 }
 
 /// 응답에 `scope` 가 없으면(갱신 응답이 흔히 그렇다) `old_scopes`, 그것도 없으면 기본 스코프를 쓴다.
@@ -487,6 +494,22 @@ mod tests {
         let t = to_token(r, Some("r".into()), Some(old.clone()), &client());
         assert_eq!(t.scopes, old);
         assert!(t.has_analytics());
+    }
+
+    #[test]
+    fn exchanged_token_without_scope_records_requested_scopes() {
+        let r = || TokenResponse {
+            access_token: "a".into(),
+            expires_in: None,
+            refresh_token: Some("r".into()),
+            scope: None,
+        };
+        let t = exchanged_token(r(), &client(), true);
+        assert!(t.has_analytics());
+        assert_eq!(t.scopes.len(), 3);
+        let t = exchanged_token(r(), &client(), false);
+        assert!(!t.has_analytics());
+        assert_eq!(t.scopes, SCOPES.map(String::from).to_vec());
     }
 
     #[test]
