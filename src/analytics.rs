@@ -109,14 +109,15 @@ pub fn retention(rows: &[Map<String, Value>], duration: Option<u64>) -> Vec<Poin
         .iter()
         .filter_map(|r| {
             let ratio = r.get("elapsedVideoTimeRatio")?.as_f64()?;
-            let watch_ratio = r.get("audienceWatchRatio")?.as_f64()?;
+            let watch_ratio = round_to(r.get("audienceWatchRatio")?.as_f64()?, 4);
             Some(Point {
                 ratio,
                 second: duration.map(|d| round_to(ratio * d as f64, 2)),
                 watch_ratio,
                 relative: r
                     .get("relativeRetentionPerformance")
-                    .and_then(Value::as_f64),
+                    .and_then(Value::as_f64)
+                    .map(|x| round_to(x, 4)),
             })
         })
         .collect();
@@ -393,6 +394,17 @@ impl Analytics {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retention_rounds_api_float_noise() {
+        let mut r = Map::new();
+        r.insert("elapsedVideoTimeRatio".into(), json!(0.16));
+        r.insert("audienceWatchRatio".into(), json!(1.5730000000000002));
+        r.insert("relativeRetentionPerformance".into(), json!(0.123456789));
+        let p = retention(&[r], Some(19));
+        assert_eq!(p[0].watch_ratio, 1.573);
+        assert_eq!(p[0].relative, Some(0.1235));
+    }
     use serde_json::json;
 
     fn pt(ratio: f64, second: Option<f64>, watch_ratio: f64) -> Point {
