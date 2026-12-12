@@ -2,8 +2,15 @@
 // TODO(Task 6): remove
 #![allow(dead_code)]
 
+use crate::error::{CliError, Result};
+use crate::lang::tr;
+use crate::retry::{backoff, retryable};
+use reqwest::StatusCode;
+use reqwest::blocking::Client;
 use serde::Serialize;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
+
+const REPORTS: &str = "https://youtubeanalytics.googleapis.com/v2/reports";
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Point {
@@ -66,7 +73,10 @@ pub fn summary(row: Option<&Map<String, Value>>, engaged: Option<f64>) -> Value 
     };
     let views = row.and_then(|r| r.get("views")).and_then(Value::as_f64);
     let engaged_ratio = match (engaged, views) {
-        (Some(e), Some(v)) if v > 0.0 => number_value(round_to(e / v, 4)),
+        (Some(e), Some(v)) if v > 0.0 => {
+            // 0 이나 1 이어도 항상 실수로 직렬화한다.
+            serde_json::Number::from_f64(round_to(e / v, 4)).map_or(Value::Null, Value::Number)
+        }
         _ => Value::Null,
     };
     let mut out = Map::new();
@@ -157,6 +167,7 @@ pub fn drop_points(points: &[Point], n: usize) -> Vec<Drop> {
     for d in &mut drops {
         d.lost = round_to(d.lost, 4);
     }
+    drops.retain(|d| d.lost > 0.0); // 반올림하면 0 인 구간은 제외
     drops.sort_by(|a, b| b.lost.total_cmp(&a.lost)); // 안정 정렬: 같으면 앞 구간 먼저
     drops.truncate(n);
     drops
@@ -177,6 +188,203 @@ pub fn empty_note(points_empty: bool, _views: Option<i64>) -> Option<String> {
             "No audience-retention data yet. The video may have too few views, or the data is not processed yet (usually 1–2 days)",
         )
     })
+}
+
+/// Analytics API 오류를 분류한다. 스코프 부족(재인증 필요)과 그 밖의 403(API 꺼짐 등)을 구분한다.
+pub fn analytics_error(status: StatusCode, text: &str, profile: &str) -> CliError {
+    let v: Value = serde_json::from_str(text).unwrap_or(Value::Null);
+    let code = status.as_u16();
+    let message = v["error"]["message"].as_str().unwrap_or(text);
+    if code == 401 {
+        return CliError::auth(tr(
+            format!("API 오류 401: 인증이 만료됐습니다. 다시 로그인하세요 ({message})"),
+            format!("API error 401: authorization expired. Please sign in again ({message})"),
+        ));
+    }
+    // reason 은 error.errors[0].reason 또는 error.details[*].reason 에 올 수 있다.
+    let mut reasons: Vec<&str> = Vec::new();
+    if let Some(r) = v["error"]["errors"][0]["reason"].as_str() {
+        reasons.push(r);
+    }
+    if let Some(details) = v["error"]["details"].as_array() {
+        reasons.extend(details.iter().filter_map(|d| d["reason"].as_str()));
+    }
+    if code == 403
+        && reasons.iter().any(|r| {
+            matches!(
+                *r,
+                "insufficientPermissions" | "ACCESS_TOKEN_SCOPE_INSUFFICIENT"
+            )
+        })
+    {
+        return CliError::auth(tr(
+            format!(
+                "이 프로필에 Analytics 권한이 없습니다. 다음을 실행하세요: upcast auth --profile {profile} --analytics"
+            ),
+            format!(
+                "Analytics access is not granted for this profile: upcast auth --profile {profile} --analytics"
+            ),
+        ));
+    }
+    let reason = reasons
+        .first()
+        .copied()
+        .or_else(|| v["error"]["status"].as_str())
+        .unwrap_or("");
+    CliError::api(
+        tr(
+            format!("API 오류 {code} {reason}: {message}"),
+            format!("API error {code} {reason}: {message}"),
+        )
+        .replace("  ", " "),
+    )
+}
+
+type Params = Vec<(&'static str, String)>;
+
+fn base_params(start: &str, end: &str) -> Params {
+    vec![
+        ("ids", "channel==MINE".into()),
+        ("startDate", start.into()),
+        ("endDate", end.into()),
+    ]
+}
+
+fn summary_params(video_id: &str, start: &str, end: &str) -> Params {
+    let mut p = base_params(start, end);
+    p.push((
+        "metrics",
+        "views,estimatedMinutesWatched,averageViewDuration,averageViewPercentage,likes,comments,shares,subscribersGained".into(),
+    ));
+    p.push(("filters", format!("video=={video_id}")));
+    p
+}
+
+fn engaged_params(video_id: &str, start: &str, end: &str) -> Params {
+    let mut p = base_params(start, end);
+    p.push(("metrics", "engagedViews".into()));
+    p.push(("filters", format!("video=={video_id}")));
+    p
+}
+
+fn retention_params(video_id: &str, start: &str, end: &str) -> Params {
+    let mut p = base_params(start, end);
+    p.push(("dimensions", "elapsedVideoTimeRatio".into()));
+    p.push((
+        "metrics",
+        "audienceWatchRatio,relativeRetentionPerformance".into(),
+    ));
+    p.push(("filters", format!("video=={video_id}")));
+    p
+}
+
+/// 세 응답을 결과 JSON 으로 합친다. 없는 값은 null/빈 배열이고 이유는 `retention_note` 에 담는다.
+fn assemble(
+    summary_resp: &Value,
+    engaged: std::result::Result<Option<f64>, String>,
+    retention_resp: &Value,
+    duration: Option<u64>,
+    start: &str,
+    end: &str,
+) -> Value {
+    let rows = report_rows(summary_resp);
+    let row = rows.first();
+    let (engaged_value, engaged_note) = match engaged {
+        Ok(v) => (v, None),
+        Err(reason) => (None, Some(format!("engagedViews unavailable: {reason}"))),
+    };
+    let points = retention(&report_rows(retention_resp), duration);
+    let views = row.and_then(|r| r.get("views")).and_then(Value::as_i64);
+    let note = [empty_note(points.is_empty(), views), engaged_note]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" ");
+    json!({
+        "start": start,
+        "end": end,
+        "summary": summary(row, engaged_value),
+        "retention": points,
+        "drop_points": drop_points(&points, 3),
+        "start_retention": start_retention(&points),
+        "retention_note": if note.is_empty() { Value::Null } else { Value::String(note) },
+    })
+}
+
+pub struct Analytics {
+    http: Client,
+    token: String,
+    profile: String,
+}
+
+impl Analytics {
+    pub fn new(http: Client, token: String, profile: String) -> Self {
+        Self {
+            http,
+            token,
+            profile,
+        }
+    }
+
+    /// `GET /v2/reports`. 5xx 와 네트워크 오류는 재시도한다.
+    pub fn query(&self, params: &[(&str, String)]) -> Result<Value> {
+        let mut retry = 0;
+        loop {
+            let sent = self
+                .http
+                .get(REPORTS)
+                .bearer_auth(&self.token)
+                .query(params)
+                .send();
+            match sent {
+                Ok(r) if retryable(r.status()) => {
+                    retry = backoff(retry, &format!("HTTP {}", r.status().as_u16()))?;
+                }
+                Ok(r) => {
+                    let status = r.status();
+                    let text = r.text()?;
+                    if !status.is_success() {
+                        return Err(analytics_error(status, &text, &self.profile));
+                    }
+                    return serde_json::from_str(&text).map_err(|e| {
+                        CliError::api(tr(
+                            format!("응답을 읽지 못했습니다: {e}"),
+                            format!("Could not parse the response: {e}"),
+                        ))
+                    });
+                }
+                Err(e) => {
+                    retry = backoff(retry, &e.to_string())?;
+                }
+            }
+        }
+    }
+
+    pub fn video_report(
+        &self,
+        video_id: &str,
+        start: &str,
+        end: &str,
+        duration: Option<u64>,
+    ) -> Result<Value> {
+        let summary_resp = self.query(&summary_params(video_id, start, end))?;
+        let engaged = match self.query(&engaged_params(video_id, start, end)) {
+            Ok(v) => Ok(report_rows(&v)
+                .first()
+                .and_then(|r| r.get("engagedViews"))
+                .and_then(Value::as_f64)),
+            Err(e) => Err(e.msg),
+        };
+        let retention_resp = self.query(&retention_params(video_id, start, end))?;
+        Ok(assemble(
+            &summary_resp,
+            engaged,
+            &retention_resp,
+            duration,
+            start,
+            end,
+        ))
+    }
 }
 
 #[cfg(test)]
@@ -335,5 +543,196 @@ mod tests {
         assert!(empty_note(true, Some(0)).is_some());
         assert!(empty_note(true, None).is_some());
         assert!(empty_note(false, Some(10)).is_none());
+    }
+
+    fn status(c: u16) -> reqwest::StatusCode {
+        reqwest::StatusCode::from_u16(c).unwrap()
+    }
+
+    #[test]
+    fn error_insufficient_permissions_points_to_analytics_flag() {
+        let e = analytics_error(
+            status(403),
+            r#"{"error":{"code":403,"message":"Insufficient Permission","errors":[{"reason":"insufficientPermissions"}]}}"#,
+            "work",
+        );
+        assert_eq!(e.code, crate::error::EXIT_AUTH);
+        assert!(
+            e.msg.contains("upcast auth --profile work --analytics"),
+            "{}",
+            e.msg
+        );
+    }
+
+    #[test]
+    fn error_scope_insufficient_in_details_is_auth() {
+        let e = analytics_error(
+            status(403),
+            r#"{"error":{"code":403,"message":"Request had insufficient authentication scopes.","status":"PERMISSION_DENIED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"ACCESS_TOKEN_SCOPE_INSUFFICIENT"}]}}"#,
+            "p1",
+        );
+        assert_eq!(e.code, crate::error::EXIT_AUTH);
+        assert!(e.msg.contains("--profile p1 --analytics"), "{}", e.msg);
+    }
+
+    #[test]
+    fn error_access_not_configured_is_api_without_flag() {
+        let e = analytics_error(
+            status(403),
+            r#"{"error":{"code":403,"message":"YouTube Analytics API has not been used","errors":[{"reason":"accessNotConfigured"}]}}"#,
+            "work",
+        );
+        assert_eq!(e.code, crate::error::EXIT_API);
+        assert!(e.msg.contains("accessNotConfigured"), "{}", e.msg);
+        assert!(e.msg.contains("has not been used"), "{}", e.msg);
+        assert!(!e.msg.contains("--analytics"), "{}", e.msg);
+    }
+
+    #[test]
+    fn error_service_disabled_is_api_even_with_permission_denied_status() {
+        let e = analytics_error(
+            status(403),
+            r#"{"error":{"code":403,"message":"YouTube Analytics API has not been used in project 123 before or it is disabled.","status":"PERMISSION_DENIED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"SERVICE_DISABLED","domain":"googleapis.com"}]}}"#,
+            "work",
+        );
+        assert_eq!(e.code, crate::error::EXIT_API);
+        assert!(e.msg.contains("SERVICE_DISABLED"), "{}", e.msg);
+        assert!(e.msg.contains("is disabled"), "{}", e.msg);
+        assert!(!e.msg.contains("--analytics"), "{}", e.msg);
+    }
+
+    #[test]
+    fn error_unauthorized_and_unparseable() {
+        assert_eq!(
+            analytics_error(status(401), "{}", "work").code,
+            crate::error::EXIT_AUTH
+        );
+        let e = analytics_error(status(400), "boom", "work");
+        assert_eq!(e.code, crate::error::EXIT_API);
+        assert!(e.msg.contains("boom"), "{}", e.msg);
+    }
+
+    fn find<'a>(p: &'a [(&'static str, String)], k: &str) -> Option<&'a str> {
+        p.iter().find(|(n, _)| *n == k).map(|(_, v)| v.as_str())
+    }
+
+    #[test]
+    fn query_params() {
+        let s = summary_params("vid1", "2026-01-01", "2026-01-31");
+        assert_eq!(find(&s, "ids"), Some("channel==MINE"));
+        assert_eq!(find(&s, "filters"), Some("video==vid1"));
+        assert_eq!(find(&s, "startDate"), Some("2026-01-01"));
+        assert_eq!(find(&s, "endDate"), Some("2026-01-31"));
+        assert_eq!(
+            find(&s, "metrics"),
+            Some(
+                "views,estimatedMinutesWatched,averageViewDuration,averageViewPercentage,likes,comments,shares,subscribersGained"
+            )
+        );
+        let e = engaged_params("vid1", "a", "b");
+        assert_eq!(find(&e, "ids"), Some("channel==MINE"));
+        assert_eq!(find(&e, "metrics"), Some("engagedViews"));
+        assert_eq!(find(&e, "filters"), Some("video==vid1"));
+        let r = retention_params("vid1", "a", "b");
+        assert_eq!(find(&r, "ids"), Some("channel==MINE"));
+        assert_eq!(find(&r, "dimensions"), Some("elapsedVideoTimeRatio"));
+        assert_eq!(
+            find(&r, "metrics"),
+            Some("audienceWatchRatio,relativeRetentionPerformance")
+        );
+        assert_eq!(find(&r, "filters"), Some("video==vid1"));
+    }
+
+    fn summary_resp() -> Value {
+        json!({"columnHeaders":[{"name":"views"},{"name":"likes"}],"rows":[[100, 7]]})
+    }
+
+    fn retention_resp() -> Value {
+        json!({"columnHeaders":[{"name":"elapsedVideoTimeRatio"},{"name":"audienceWatchRatio"},{"name":"relativeRetentionPerformance"}],
+            "rows":[[0.2,0.7,0.5],[0.5,0.6,0.4],[1.0,0.3,0.4]]})
+    }
+
+    #[test]
+    fn assemble_full() {
+        let v = assemble(
+            &summary_resp(),
+            Ok(Some(40.0)),
+            &retention_resp(),
+            Some(20),
+            "2026-01-01",
+            "2026-01-31",
+        );
+        assert_eq!(v["start"], "2026-01-01");
+        assert_eq!(v["end"], "2026-01-31");
+        assert_eq!(v["summary"]["views"], json!(100));
+        assert_eq!(v["summary"]["engaged_ratio"], json!(0.4));
+        assert_eq!(v["retention"].as_array().unwrap().len(), 3);
+        assert_eq!(v["retention"][0]["second"], json!(4.0));
+        // 1.0→0.7→0.6→0.3 은 줄어들기만 하므로 한 구간.
+        assert_eq!(v["drop_points"].as_array().unwrap().len(), 1);
+        assert_eq!(v["drop_points"][0]["lost"], json!(0.7));
+        assert_eq!(v["start_retention"], json!(0.7));
+        assert!(v["retention_note"].is_null());
+    }
+
+    #[test]
+    fn assemble_engaged_unavailable_and_empty_retention() {
+        let v = assemble(
+            &summary_resp(),
+            Err("API error 403 x: y".into()),
+            &json!({"columnHeaders":[]}),
+            None,
+            "a",
+            "b",
+        );
+        assert!(v["summary"]["engaged_views"].is_null());
+        assert!(v["summary"]["engaged_ratio"].is_null());
+        assert_eq!(v["retention"], json!([]));
+        assert_eq!(v["drop_points"], json!([]));
+        assert!(v["start_retention"].is_null());
+        let note = v["retention_note"].as_str().unwrap();
+        assert!(note.contains("engagedViews unavailable: API error 403 x: y"));
+        assert!(note.contains("1–2") || note.contains("1-2"), "{note}");
+    }
+
+    #[test]
+    fn assemble_no_summary_row_is_null_not_zero() {
+        let v = assemble(
+            &json!({"columnHeaders":[{"name":"views"}]}),
+            Ok(None),
+            &retention_resp(),
+            None,
+            "a",
+            "b",
+        );
+        assert!(v["summary"]["views"].is_null());
+        assert!(v["retention"][0]["second"].is_null());
+        assert!(v["start_retention"].is_null());
+    }
+
+    #[test]
+    fn engaged_ratio_is_always_float() {
+        for (e, expect) in [(0.0, 0.0), (100.0, 1.0)] {
+            let v = json!({"columnHeaders":[{"name":"views"}],"rows":[[100]]});
+            let rows = report_rows(&v);
+            let s = summary(rows.first(), Some(e));
+            assert!(s["engaged_ratio"].is_f64(), "{}", s["engaged_ratio"]);
+            assert_eq!(s["engaged_ratio"].as_f64(), Some(expect));
+        }
+    }
+
+    #[test]
+    fn drop_points_skip_rounded_zero_losses() {
+        // 0.00001 만큼만 줄어든 구간은 4자리 반올림하면 0 이라 제외.
+        let pts = vec![pt(0.5, None, 0.99999), pt(1.0, None, 0.99999)];
+        let d = drop_points(&pts, 3);
+        assert!(d.is_empty(), "{d:?}");
+        let pts = vec![
+            pt(0.5, None, 0.5),
+            pt(0.7, None, 0.49999),
+            pt(1.0, None, 0.4),
+        ];
+        let d = drop_points(&pts, 3);
+        assert!(d.iter().all(|x| x.lost > 0.0));
     }
 }
