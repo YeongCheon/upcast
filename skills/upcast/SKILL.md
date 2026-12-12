@@ -23,7 +23,7 @@ Every command prints **one JSON object on stdout**. Progress and errors go to **
 - Do not retry a command that failed with exit code 2 or 5 without changing it.
 - `upcast analytics` works only for a profile that was signed in with `--analytics`. That permission is optional, and the **user** grants it once by running `upcast auth --profile <name> --analytics` (`whoami` and `profiles` show `"analytics": true|false`). If `analytics` exits with code 3, tell the user to run that line; do not run it yourself. Running `upcast auth` again without `--analytics` removes the permission.
 - If `retention` is empty, report "no data yet" (`retention_note` gives the reason: too few views, or data not processed yet). Never invent or estimate retention numbers.
-- When the user asks where viewers leave, report the seconds from `drop_points`, not guesses from the retention curve.
+- When the user asks where viewers leave, report the seconds from `drop_points`, not guesses from the retention curve. If `duration_seconds` is null, report the ratios (`from_ratio`, `to_ratio`) instead of seconds.
 
 ## Commands
 
@@ -90,14 +90,13 @@ upcast status <video_id> --profile travel   # repeat until processing is finishe
 - `upload`: `video_id`, `url`, `shorts_url`, `privacy`, `publish_at`, `thumbnail`, `comment_id`, `channel_id`, `channel_title`
 - `status`: `upload_status`, `processing`, `privacy`, `failure_reason`, `rejection_reason`, `url`
 - `publish`: `results`, with one entry per platform. Each entry has `ok` and then either the details, or `error` and `exit_code`, or `"skipped": "declined"`.
-
 - `videos`: `profile`, `channel_id`, `channel_title`, `videos` (each: `video_id`, `title`, `published_at`, `privacy`, `publish_at`, `duration_seconds`, `views`, `likes`, `comments`, `url`, `shorts_url`)
-- `analytics`: `video_id`, `title`, `duration_seconds`, `start`, `end`, then
+- `analytics`: `profile`, `video_id`, `title`, `duration_seconds`, `start`, `end`, then
   - `summary`: `views`, `engaged_views`, `engaged_ratio` (`engaged_views / views`, the share of views that did not swipe away early), `estimated_minutes_watched`, `average_view_duration_seconds`, `average_view_percentage`, `likes`, `comments`, `shares`, `subscribers_gained`
-  - `retention`: points of `ratio` (position in the video, 0-1), `second`, `watch_ratio` (share still watching; can exceed 1 when viewers replay) and `relative`
+  - `retention`: points of `ratio` (position in the video, 0-1), `second`, `watch_ratio` (share still watching; can exceed 1 when viewers replay) and `relative` (how well the video retains viewers compared with all YouTube videos of similar length, from 0 to 1 where 0.5 is the median; may be null)
   - `drop_points`: up to 3 biggest losses of viewers, largest first, each with `from_second`, `to_second`, `from_ratio`, `to_ratio`, `lost`. The video's start (0 s, ratio 1.0) counts as the point before the curve, and consecutive falling segments are merged
   - `start_retention`: `watch_ratio` at the first point at or after 3 seconds
-  - `retention_note`: why `retention` is empty, if it is
+  - `retention_note`: explains why `retention` is empty or why `engaged_views` is unavailable; null if neither
 
 Messages are in English. With `UPCAST_LANG=ko` they are in Korean. JSON keys never change with the language.
 
