@@ -1,6 +1,6 @@
 [package]
 name = "upcast"
-version = "0.2.3"
+version = "0.3.0"
 edition = "2024"
 description = "Publish videos to your own YouTube channel from the command line"
 license = "MIT"

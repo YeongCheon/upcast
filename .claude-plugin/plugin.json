@@ -1,6 +1,6 @@
 {
   "name": "upcast",
-  "version": "0.2.3",
+  "version": "0.3.0",
   "description": "Upload and publish videos to your own YouTube channel and TikTok account with the upcast CLI",
   "author": {
     "name": "YeongCheon Kim"

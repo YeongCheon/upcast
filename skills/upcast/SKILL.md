@@ -1,6 +1,6 @@
 ---
 name: upcast
-description: Use when the user asks to upload, publish, schedule or post a finished video to their own YouTube channel or TikTok account, to change a YouTube video's privacy, to check whether an upload finished processing, or to comment on their own video — from a script or the terminal with the `upcast` CLI.
+description: Use when the user asks to upload, publish, schedule or post a finished video to their own YouTube channel or TikTok account, to change a YouTube video's privacy, to check whether an upload finished processing, to comment on their own video, to check views or where viewers drop off in a video, or to list the channel's videos — from a script or the terminal with the `upcast` CLI.
 ---
 
 # Upcast
@@ -21,12 +21,15 @@ Every command prints **one JSON object on stdout**. Progress and errors go to **
 - When uploading to YouTube, always pass `--expect-channel <channel ID>`. Take the ID from `upcast profiles`. If the profile is signed in to a different channel, the upload is refused with exit code 5. In that case stop and tell the user; do not switch profiles on your own.
 - Upload as `--privacy private` (the default) or `unlisted` unless the user explicitly asked for public. Add `--dry-run` to show the user what would be sent when you are unsure.
 - Do not retry a command that failed with exit code 2 or 5 without changing it.
+- `upcast analytics` works only for a profile that was signed in with `--analytics`. That permission is optional, and the **user** grants it once by running `upcast auth --profile <name> --analytics` (`whoami` and `profiles` show `"analytics": true|false`). If `analytics` exits with code 3, tell the user to run that line; do not run it yourself. Running `upcast auth` again without `--analytics` removes the permission.
+- If `retention` is empty, report "no data yet" (`retention_note` gives the reason: too few views, or data not processed yet). Never invent or estimate retention numbers.
+- When the user asks where viewers leave, report the seconds from `drop_points`, not guesses from the retention curve.
 
 ## Commands
 
 | Task | Command |
 |---|---|
-| Sign in (the user does this) | `upcast auth --profile <name> [--platform youtube\|tiktok]` |
+| Sign in (the user does this) | `upcast auth --profile <name> [--platform youtube\|tiktok] [--analytics]` |
 | Show the signed-in channel or account | `upcast whoami --profile <name> [--platform youtube\|tiktok]` |
 | List profiles (no network) | `upcast profiles` |
 | Upload to YouTube | `upcast upload <video> --profile <name> --title <title> --expect-channel <id> [options]` |
@@ -34,6 +37,8 @@ Every command prints **one JSON object on stdout**. Progress and errors go to **
 | Processing and privacy status | `upcast status <video_id> --profile <name>` |
 | Change privacy | `upcast set-privacy <video_id> private\|unlisted\|public --profile <name>` |
 | Comment on your own video | `upcast comment <video_id> <text> --profile <name>` |
+| List the channel's videos, newest first | `upcast videos --profile <name> [--limit <1-500>] [--expect-channel <id>]` |
+| Views, watch time and where viewers drop off (needs `--analytics` sign-in) | `upcast analytics <video_id> --profile <name> [--expect-channel <id>] [--start YYYY-MM-DD] [--end YYYY-MM-DD]` |
 
 `upload` options:
 
@@ -58,6 +63,8 @@ Every command prints **one JSON object on stdout**. Progress and errors go to **
 - `--privacy-tiktok public|private|friends|followers`. TikTok has no unlisted. If omitted, the user chooses in the terminal.
 - `--tags`, `--thumbnail` (YouTube only), `--cover-time <seconds>` (TikTok cover frame), `--synthetic`, `--dry-run`
 - `publish` has no `--publish-at`. To schedule a YouTube video, use `upload`. TikTok posts cannot be scheduled.
+
+`analytics` defaults to the range from the video's publish date to today (Pacific time dates). Data lags by 1-2 days. Pass `--expect-channel` to `videos` and `analytics` as well; a different channel exits with code 5.
 
 Before posting, TikTok shows the user its settings in the terminal and asks them to confirm. `publish` checks every platform before uploading anything. Run `upcast <command> --help` for the full list of options.
 
@@ -84,6 +91,14 @@ upcast status <video_id> --profile travel   # repeat until processing is finishe
 - `status`: `upload_status`, `processing`, `privacy`, `failure_reason`, `rejection_reason`, `url`
 - `publish`: `results`, with one entry per platform. Each entry has `ok` and then either the details, or `error` and `exit_code`, or `"skipped": "declined"`.
 
+- `videos`: `profile`, `channel_id`, `channel_title`, `videos` (each: `video_id`, `title`, `published_at`, `privacy`, `publish_at`, `duration_seconds`, `views`, `likes`, `comments`, `url`, `shorts_url`)
+- `analytics`: `video_id`, `title`, `duration_seconds`, `start`, `end`, then
+  - `summary`: `views`, `engaged_views`, `engaged_ratio` (`engaged_views / views`, the share of views that did not swipe away early), `estimated_minutes_watched`, `average_view_duration_seconds`, `average_view_percentage`, `likes`, `comments`, `shares`, `subscribers_gained`
+  - `retention`: points of `ratio` (position in the video, 0-1), `second`, `watch_ratio` (share still watching; can exceed 1 when viewers replay) and `relative`
+  - `drop_points`: up to 3 biggest losses of viewers, largest first, each with `from_second`, `to_second`, `from_ratio`, `to_ratio`, `lost`. The video's start (0 s, ratio 1.0) counts as the point before the curve, and consecutive falling segments are merged
+  - `start_retention`: `watch_ratio` at the first point at or after 3 seconds
+  - `retention_note`: why `retention` is empty, if it is
+
 Messages are in English. With `UPCAST_LANG=ko` they are in Korean. JSON keys never change with the language.
 
 ## Exit codes
@@ -92,7 +107,7 @@ Messages are in English. With `UPCAST_LANG=ko` they are in Korean. JSON keys nev
 |---|---|---|
 | 0 | Success | Read the JSON on stdout |
 | 2 | Invalid input | Fix the arguments; do not retry unchanged |
-| 3 | Sign-in needed | Ask the user to run `upcast auth --profile <name>` |
+| 3 | Sign-in needed | Ask the user to run `upcast auth --profile <name>`. For `analytics`, the profile lacks analytics access: ask the user to run `upcast auth --profile <name> --analytics` |
 | 4 | YouTube or TikTok rejected the request or could not be reached | Read stderr; retry later only if it looks temporary |
 | 5 | Wrong channel or TikTok account | Stop and tell the user |
 | 6 | Partial success in `publish` | Read `results`, tell the user which platforms failed and why, and rerun only those with `--to <platform>` once the cause is fixed |

@@ -54,6 +54,7 @@ upcast upload video.mp4 --profile mychannel \
   --expect-channel UCxxxxxxxxxxxxxxxxxxxxxx
 
 upcast auth   --profile mychannel --platform tiktok   # once: sign in to TikTok in the browser
+upcast auth   --profile mychannel --analytics         # once, optional: also allow reading YouTube Analytics
 
 # one command, several platforms (--to defaults to every platform you are signed in to)
 upcast publish video.mp4 --profile mychannel --to youtube,tiktok \
@@ -63,6 +64,9 @@ upcast publish video.mp4 --profile mychannel --to youtube,tiktok \
 upcast status VIDEO_ID --profile mychannel
 upcast set-privacy VIDEO_ID public --profile mychannel
 upcast comment VIDEO_ID "First comment" --profile mychannel
+
+upcast videos    --profile mychannel --limit 20   # the channel's videos, newest first, with views and likes
+upcast analytics VIDEO_ID --profile mychannel     # views, watch time, where viewers drop off (needs --analytics)
 ```
 
 - One profile per channel. Tokens are stored in `~/.config/upcast/tokens/<platform>/<profile>.json` (folder 700, file 600; a legacy `tokens/<profile>.json` from earlier versions is still read and migrated); `UPCAST_CONFIG_DIR` moves the folder.
@@ -88,6 +92,24 @@ upcast comment VIDEO_ID "First comment" --profile mychannel
 - `--synthetic` also sets TikTok's AI-generated content label. `--cover-time` picks the TikTok cover frame (seconds).
 - `--dry-run` prints each target's request without signing in or asking anything.
 
+### Analytics
+
+`upcast videos` lists the signed-in channel's videos (newest first, `--limit` 1-500, default 50) with title, publish date, privacy, duration, views, likes and comments. It needs no extra permission.
+
+`upcast analytics VIDEO_ID` reports a video's views, engaged views, watch time, likes, comments, shares, subscribers gained and its audience retention curve, plus the places where viewers drop off. It reads YouTube Analytics, which needs one extra, optional permission:
+
+```sh
+upcast auth --profile mychannel --analytics
+```
+
+- The permission is optional and per profile. Running `upcast auth` again **without** `--analytics` drops it. If you untick the box on Google's consent screen, sign-in still succeeds with a warning and `"analytics": false`; `whoami` and `profiles` show `"analytics": true|false`.
+- The default range is the video's publish date through today (Pacific time); change it with `--start` / `--end` (`YYYY-MM-DD`). Use `--expect-channel` to refuse a profile that is signed in to a different channel (exit code 5).
+- Data lags by 1-2 days, and a video with few views may come back with an empty retention curve (`retention` is `[]`). That means "no data yet", not zero; `retention_note` says why.
+- `retention` has one point per step of the video: `ratio` (position, 0-1), `second`, `watch_ratio` (share of viewers still watching, which can exceed 1 when viewers replay a section) and `relative` (compared with YouTube videos of similar length).
+- `drop_points` is derived from that curve: a point (0 s, 1.0) is assumed before the first sample, consecutive falling segments are merged, and the three largest losses are returned, largest first, as `from_second`, `to_second` and `lost`. `start_retention` is `watch_ratio` at the first point at or after 3 seconds.
+- `engaged_ratio` is `engaged_views / views`: the share of views that did not swipe away early.
+- Until Google has verified Upcast's use of this permission, the consent screen shows an "unverified app" warning that you have to click through.
+
 ### Exit codes
 
 | Code | Meaning |
@@ -99,11 +121,13 @@ upcast comment VIDEO_ID "First comment" --profile mychannel
 | 5 | Channel or TikTok account mismatch |
 | 6 | Partial success (`publish`): some platforms were published, some failed. Check `results` |
 
+For `analytics`, exit code 3 also means the profile lacks analytics access (run `upcast auth --profile <name> --analytics`). Exit code 4 covers other API errors, such as the YouTube Analytics API being disabled in the Google Cloud project of a self-built OAuth client, or a video that is not on the signed-in channel.
+
 For `publish`, when every platform fails the exit code is the first failure's code (3, 4, ...). A TikTok you decline at the confirmation is not a failure.
 
 ## Use with AI agents
 
-This repository ships an agent skill ([`skills/upcast/SKILL.md`](skills/upcast/SKILL.md)) that teaches coding agents how to use Upcast safely: check the channel with `--expect-channel`, upload as private unless told otherwise, leave sign-in to you, and read the exit codes.
+This repository ships an agent skill ([`skills/upcast/SKILL.md`](skills/upcast/SKILL.md)) that teaches coding agents how to use Upcast safely: check the channel with `--expect-channel`, upload as private unless told otherwise, leave sign-in to you, read the exit codes, and (with analytics access) list your videos and show where viewers drop off.
 
 Claude Code:
 
@@ -122,7 +146,7 @@ A shorter summary for agents is also at [upcast.enviest.com/llms.txt](https://up
 
 ## Privacy
 
-Upcast runs entirely on your computer. Tokens stay in your home folder and API calls go directly from your computer to the YouTube Data API; no Google user data is sent to Enviest. Upcast requests `youtube.upload` (upload, thumbnails) and `youtube.force-ssl` (confirm channel, read status, change privacy, comment). You can revoke access at any time in your [Google Account permissions](https://myaccount.google.com/permissions). Upcast's use of information received from Google APIs adheres to the [Google API Services User Data Policy](https://developers.google.com/terms/api-services-user-data-policy), including the Limited Use requirements. By using Upcast you agree to the [YouTube Terms of Service](https://www.youtube.com/t/terms).
+Upcast runs entirely on your computer. Tokens stay in your home folder and API calls go directly from your computer to the YouTube Data API; no Google user data is sent to Enviest. Upcast requests `youtube.upload` (upload, thumbnails) and `youtube.force-ssl` (confirm channel, read status, change privacy, comment). If you opt in with `upcast auth --analytics`, it also requests `yt-analytics.readonly`, which lets Upcast read views, watch time and audience retention of your own videos. It is read-only, and the data stays on your computer. You can revoke access at any time in your [Google Account permissions](https://myaccount.google.com/permissions). Upcast's use of information received from Google APIs adheres to the [Google API Services User Data Policy](https://developers.google.com/terms/api-services-user-data-policy), including the Limited Use requirements. By using Upcast you agree to the [YouTube Terms of Service](https://www.youtube.com/t/terms).
 
 ## Development
 
@@ -143,6 +167,7 @@ cargo clippy --all-targets
 | `src/relay.rs` | TikTok sign-in through the OAuth relay, token refresh |
 | `src/publish.rs` | `publish` flow: preflight all targets, publish in order, aggregate results and exit code |
 | `src/targets.rs` | YouTube and TikTok targets for `publish`, shared YouTube upload |
+| `src/analytics.rs` | `videos` and `analytics`: YouTube Analytics reports, retention curve and drop-point rules |
 | `src/profiles.rs` | `profiles`: list saved tokens per profile and platform |
 | `src/config.rs` | Config folder, OAuth client (`client.json` or built-in), private file writes |
 | `src/probe.rs` | Read size and duration with ffprobe |
