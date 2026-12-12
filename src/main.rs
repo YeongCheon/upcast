@@ -387,12 +387,11 @@ fn analytics_today(now: DateTime<Utc>) -> NaiveDate {
     (now - ChronoDuration::hours(8)).date_naive()
 }
 
-/// 기본 기간: 게시일(RFC 3339 의 날짜 부분) ~ `today`. 게시일이 오늘보다 뒤(예약 영상)면 시작을 오늘로 맞춘다.
+/// 기본 기간: 게시일(태평양 시간 날짜, `analytics_today` 와 같은 기준) ~ `today`. 게시일이 오늘보다 뒤(예약 영상)면 시작을 오늘로 맞춘다.
 fn default_range(published_at: &str, today: NaiveDate) -> Result<(String, String)> {
-    let published = published_at
-        .get(..10)
-        .and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
-        .ok_or_else(|| {
+    let published = DateTime::parse_from_rfc3339(published_at)
+        .map(|d| (d.to_utc() - ChronoDuration::hours(8)).date_naive())
+        .map_err(|_| {
             CliError::api(lang::tr(
                 format!("영상 게시일을 읽지 못했습니다: {published_at}"),
                 format!("Could not read the video's publish date: {published_at}"),
@@ -424,10 +423,21 @@ fn resolve_range(
     let end = end.map(|s| parse_day("--end", s)).transpose()?;
     let (default_start, default_end) = default_range(published_at, today)?;
     let fmt = |d: NaiveDate| d.format("%Y-%m-%d").to_string();
+    let start_given = start.is_some();
     let start = start.map_or(default_start, fmt);
     let end = end.map_or(default_end, fmt);
     // YYYY-MM-DD 는 문자열 순서가 날짜 순서와 같다
     if start > end {
+        if !start_given {
+            return Err(CliError::usage(lang::tr(
+                format!(
+                    "종료일({end})이 영상 게시일({start})보다 이릅니다. --start 를 주지 않으면 시작일은 게시일입니다"
+                ),
+                format!(
+                    "The end date ({end}) is before the video's publish date ({start}), which is the default start when --start is not given"
+                ),
+            )));
+        }
         return Err(CliError::usage(lang::tr(
             format!("시작일({start})이 종료일({end})보다 늦습니다"),
             format!("The start date ({start}) is after the end date ({end})"),
@@ -944,6 +954,11 @@ mod tests {
         // 예약 영상처럼 게시일이 오늘보다 뒤면 시작을 오늘로 맞춘다
         let r = default_range("2027-01-01T00:00:00Z", day("2026-12-12")).unwrap();
         assert_eq!(r.0, "2026-12-12");
+        // 게시 시각 03:00Z 는 태평양 시간으로 전날이다
+        let r = default_range("2026-12-02T03:00:00Z", day("2026-12-12")).unwrap();
+        assert_eq!(r.0, "2026-12-01");
+        let r = default_range("2026-12-02T08:00:00Z", day("2026-12-12")).unwrap();
+        assert_eq!(r.0, "2026-12-02");
         let e = default_range("garbage", day("2026-12-12")).unwrap_err();
         assert_eq!(e.code, error::EXIT_API);
     }
@@ -969,6 +984,10 @@ mod tests {
         }
         let e = resolve_range(pub_at, today, Some("2026-12-10"), Some("2026-12-09")).unwrap_err();
         assert_eq!(e.code, error::EXIT_USAGE);
+        // --end 만 주고 기본 시작(게시일)보다 이르면 그 사실을 알린다
+        let e = resolve_range(pub_at, today, None, Some("2026-11-30")).unwrap_err();
+        assert_eq!(e.code, error::EXIT_USAGE);
+        assert!(e.msg.contains("2026-12-01"), "{}", e.msg);
         // 기본 끝(오늘)보다 늦은 --start 도 start > end
         let e = resolve_range(pub_at, today, Some("2026-12-20"), None).unwrap_err();
         assert_eq!(e.code, error::EXIT_USAGE);
