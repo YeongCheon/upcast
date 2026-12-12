@@ -522,7 +522,7 @@ fn run_single(cmd: Cmd) -> Result<Value> {
             match a.platform {
                 Platform::Youtube => {
                     let client = config::load_client()?;
-                    let token = oauth::login(&http, &client, &a.p.profile)?;
+                    let token = oauth::login(&http, &client, &a.p.profile, false)?;
                     let yt = YouTube::new(http, token.token.unwrap_or_default());
                     youtube_identity(&a.p.profile, &yt)
                 }

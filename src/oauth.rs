@@ -21,6 +21,18 @@ pub const SCOPES: [&str; 2] = [
     "https://www.googleapis.com/auth/youtube.force-ssl",
 ];
 
+/// YouTube Analytics 읽기 전용 스코프. `upcast auth --analytics` 로만 요청한다.
+pub const ANALYTICS_SCOPE: &str = "https://www.googleapis.com/auth/yt-analytics.readonly";
+
+/// 로그인에서 요청할 스코프. 기본은 업로드용 둘이고, `analytics` 면 분석 스코프를 더한다.
+pub fn requested_scopes(analytics: bool) -> Vec<&'static str> {
+    let mut v = SCOPES.to_vec();
+    if analytics {
+        v.push(ANALYTICS_SCOPE);
+    }
+    v
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Token {
     /// 액세스 토큰 (google-auth 이름 그대로 `token`)
@@ -53,6 +65,13 @@ impl Token {
             })
     }
 
+    /// 토큰이 YouTube Analytics 스코프를 갖고 있는지.
+    // TODO(analytics): `upcast analytics` 가 쓰기 시작하면 allow 를 지운다.
+    #[allow(dead_code)]
+    pub fn has_analytics(&self) -> bool {
+        self.scopes.iter().any(|s| s == ANALYTICS_SCOPE)
+    }
+
     /// 1분 여유를 두고 아직 쓸 수 있는지.
     pub fn is_fresh(&self, now: DateTime<Utc>) -> bool {
         self.token.is_some()
@@ -83,13 +102,19 @@ pub fn pkce_pair() -> (String, String) {
     (verifier, challenge)
 }
 
-pub fn auth_url(client: &Client, redirect: &str, challenge: &str, state: &str) -> String {
+pub fn auth_url(
+    client: &Client,
+    redirect: &str,
+    challenge: &str,
+    state: &str,
+    scopes: &[&str],
+) -> String {
     let mut u = url::Url::parse(&client.auth_uri).expect("auth_uri is a URL");
     u.query_pairs_mut()
         .append_pair("client_id", &client.client_id)
         .append_pair("redirect_uri", redirect)
         .append_pair("response_type", "code")
-        .append_pair("scope", &SCOPES.join(" "))
+        .append_pair("scope", &scopes.join(" "))
         .append_pair("access_type", "offline")
         .append_pair("prompt", "consent")
         .append_pair("code_challenge", challenge)
@@ -176,13 +201,24 @@ pub fn open_browser(url: &str) {
 }
 
 /// 브라우저로 로그인해 새 토큰을 받고 저장한다.
-pub fn login(http: &reqwest::blocking::Client, client: &Client, profile: &str) -> Result<Token> {
+pub fn login(
+    http: &reqwest::blocking::Client,
+    client: &Client,
+    profile: &str,
+    analytics: bool,
+) -> Result<Token> {
     config::token_path(Platform::Youtube, profile)?; // 프로필 이름을 브라우저를 열기 전에 검사한다.
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let redirect = format!("http://127.0.0.1:{}/", listener.local_addr()?.port());
     let (verifier, challenge) = pkce_pair();
     let state = URL_SAFE_NO_PAD.encode(rand::random::<[u8; 16]>());
-    let url = auth_url(client, &redirect, &challenge, &state);
+    let url = auth_url(
+        client,
+        &redirect,
+        &challenge,
+        &state,
+        &requested_scopes(analytics),
+    );
 
     log(&tr(
         "브라우저에서 Google 계정과 업로드할 채널을 고르세요…",
@@ -216,7 +252,7 @@ pub fn login(http: &reqwest::blocking::Client, client: &Client, profile: &str) -
             format!("Token exchange failed: {e}"),
         ))
     })?;
-    let token = to_token(resp, None, client);
+    let token = to_token(resp, None, None, client);
     save_token(Platform::Youtube, profile, &token)?;
     Ok(token)
 }
@@ -245,7 +281,13 @@ fn token_request(
     }
 }
 
-fn to_token(r: TokenResponse, old_refresh: Option<String>, client: &Client) -> Token {
+/// 응답에 `scope` 가 없으면(갱신 응답이 흔히 그렇다) `old_scopes`, 그것도 없으면 기본 스코프를 쓴다.
+fn to_token(
+    r: TokenResponse,
+    old_refresh: Option<String>,
+    old_scopes: Option<Vec<String>>,
+    client: &Client,
+) -> Token {
     let expiry = Utc::now() + Duration::seconds(r.expires_in.unwrap_or(3600));
     Token {
         token: Some(r.access_token),
@@ -254,6 +296,7 @@ fn to_token(r: TokenResponse, old_refresh: Option<String>, client: &Client) -> T
         scopes: r
             .scope
             .map(|s| s.split(' ').map(String::from).collect())
+            .or(old_scopes)
             .unwrap_or_else(|| SCOPES.map(String::from).to_vec()),
         token_uri: Some(client.token_uri.clone()),
         account_id: None,
@@ -301,17 +344,26 @@ pub fn save_token(platform: Platform, profile: &str, token: &Token) -> Result<()
     Ok(())
 }
 
-/// 저장된 토큰을 읽고, 만료됐으면 갱신해서 돌려준다.
-pub fn access_token(http: &reqwest::blocking::Client, profile: &str) -> Result<String> {
-    config::token_path(Platform::Youtube, profile)?;
-    let relogin = tr(
+fn relogin_message(profile: &str) -> String {
+    tr(
         format!("로그인이 필요합니다: upcast auth --profile {profile}"),
         format!("Login required: upcast auth --profile {profile}"),
-    );
-    let token = load_token(Platform::Youtube, profile)
+    )
+}
+
+/// 저장된 YouTube 토큰을 갱신 없이 읽는다 (스코프를 미리 볼 때 쓴다). 없으면 로그인 안내 오류.
+pub fn load_youtube_token(profile: &str) -> Result<Token> {
+    config::token_path(Platform::Youtube, profile)?;
+    load_token(Platform::Youtube, profile)
         .ok()
         .flatten()
-        .ok_or_else(|| CliError::auth(relogin.clone()))?;
+        .ok_or_else(|| CliError::auth(relogin_message(profile)))
+}
+
+/// 저장된 토큰을 읽고, 만료됐으면 갱신해서 돌려준다.
+pub fn access_token(http: &reqwest::blocking::Client, profile: &str) -> Result<String> {
+    let token = load_youtube_token(profile)?;
+    let relogin = relogin_message(profile);
     if token.is_fresh(Utc::now()) {
         return Ok(token.token.expect("fresh token has access token"));
     }
@@ -335,7 +387,7 @@ pub fn access_token(http: &reqwest::blocking::Client, profile: &str) -> Result<S
             format!("{relogin} (token refresh failed: {e})"),
         ))
     })?;
-    let mut new = to_token(resp, Some(refresh), &client);
+    let mut new = to_token(resp, Some(refresh), Some(token.scopes.clone()), &client);
     new.account_id = token.account_id;
     new.account_name = token.account_name;
     save_token(Platform::Youtube, profile, &new)?;
@@ -378,7 +430,14 @@ mod tests {
 
     #[test]
     fn auth_url_has_required_params() {
-        let u = url::Url::parse(&auth_url(&client(), "http://127.0.0.1:5/", "ch", "st")).unwrap();
+        let u = url::Url::parse(&auth_url(
+            &client(),
+            "http://127.0.0.1:5/",
+            "ch",
+            "st",
+            &requested_scopes(false),
+        ))
+        .unwrap();
         let q: std::collections::HashMap<_, _> = u.query_pairs().into_owned().collect();
         assert_eq!(q["client_id"], "cid");
         assert_eq!(q["redirect_uri"], "http://127.0.0.1:5/");
@@ -386,6 +445,80 @@ mod tests {
         assert_eq!(q["access_type"], "offline");
         assert_eq!(q["code_challenge_method"], "S256");
         assert_eq!(q["state"], "st");
+    }
+
+    #[test]
+    fn default_scopes_unchanged() {
+        assert_eq!(requested_scopes(false), SCOPES.to_vec());
+        assert_eq!(requested_scopes(true).last(), Some(&ANALYTICS_SCOPE));
+        assert_eq!(requested_scopes(true).len(), 3);
+    }
+
+    #[test]
+    fn auth_url_scopes() {
+        let u = auth_url(
+            &client(),
+            "http://127.0.0.1:1/",
+            "c",
+            "s",
+            &requested_scopes(true),
+        );
+        let q: std::collections::HashMap<_, _> = url::Url::parse(&u)
+            .unwrap()
+            .query_pairs()
+            .into_owned()
+            .collect();
+        assert!(q["scope"].ends_with("yt-analytics.readonly"));
+    }
+
+    #[test]
+    fn refresh_without_scope_keeps_old_scopes() {
+        let r = TokenResponse {
+            access_token: "a".into(),
+            expires_in: Some(10),
+            refresh_token: None,
+            scope: None,
+        };
+        let old = vec![
+            SCOPES[0].to_string(),
+            SCOPES[1].to_string(),
+            ANALYTICS_SCOPE.to_string(),
+        ];
+        let t = to_token(r, Some("r".into()), Some(old.clone()), &client());
+        assert_eq!(t.scopes, old);
+        assert!(t.has_analytics());
+    }
+
+    #[test]
+    fn to_token_defaults_to_base_scopes() {
+        let r = TokenResponse {
+            access_token: "a".into(),
+            expires_in: None,
+            refresh_token: None,
+            scope: None,
+        };
+        let t = to_token(r, None, None, &client());
+        assert_eq!(t.scopes, SCOPES.map(String::from).to_vec());
+        assert!(!t.has_analytics());
+    }
+
+    #[test]
+    fn load_youtube_token_requires_login() {
+        with_config_dir("loadyt", |_| {
+            let e = load_youtube_token("p").unwrap_err();
+            assert!(e.to_string().contains("upcast auth --profile p"));
+            assert!(load_youtube_token("../x").is_err());
+            save_token(
+                Platform::Youtube,
+                "p",
+                &serde_json::from_str(LEGACY_TOKEN).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(
+                load_youtube_token("p").unwrap().refresh_token.as_deref(),
+                Some("r")
+            );
+        });
     }
 
     #[test]
