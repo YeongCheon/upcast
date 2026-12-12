@@ -421,11 +421,14 @@ fn resolve_range(
 ) -> Result<(String, String)> {
     let start = start.map(|s| parse_day("--start", s)).transpose()?;
     let end = end.map(|s| parse_day("--end", s)).transpose()?;
-    let (default_start, default_end) = default_range(published_at, today)?;
     let fmt = |d: NaiveDate| d.format("%Y-%m-%d").to_string();
     let start_given = start.is_some();
-    let start = start.map_or(default_start, fmt);
-    let end = end.map_or(default_end, fmt);
+    // 게시일은 --start 가 빠졌을 때만 필요하다. --start 가 있으면 publishedAt 을 읽지 않는다.
+    let start = match start {
+        Some(s) => fmt(s),
+        None => default_range(published_at, today)?.0,
+    };
+    let end = end.map_or_else(|| fmt(today), fmt);
     // YYYY-MM-DD 는 문자열 순서가 날짜 순서와 같다
     if start > end {
         if !start_given {
@@ -459,10 +462,10 @@ fn analytics_report(
     end: Option<&str>,
 ) -> Result<Value> {
     // 네트워크 전에 확인: 토큰·분석 권한·날짜 형식
-    let token = oauth::load_youtube_token(profile)?;
-    require_analytics(&token, profile)?;
     start.map(|s| parse_day("--start", s)).transpose()?;
     end.map(|s| parse_day("--end", s)).transpose()?;
+    let token = oauth::load_youtube_token(profile)?;
+    require_analytics(&token, profile)?;
 
     let http = http()?;
     let access = oauth::access_token(&http, profile)?;
@@ -961,6 +964,17 @@ mod tests {
         assert_eq!(r.0, "2026-12-02");
         let e = default_range("garbage", day("2026-12-12")).unwrap_err();
         assert_eq!(e.code, error::EXIT_API);
+    }
+
+    #[test]
+    fn resolve_range_ignores_published_at_when_both_flags_given() {
+        let today = day("2026-12-12");
+        let r = resolve_range("garbage", today, Some("2026-12-01"), Some("2026-12-05")).unwrap();
+        assert_eq!(r, ("2026-12-01".to_string(), "2026-12-05".to_string()));
+        // --start 가 빠지면 게시일이 필요하므로 여전히 실패한다
+        assert!(resolve_range("garbage", today, None, Some("2026-12-05")).is_err());
+        let r = resolve_range("garbage", today, Some("2026-12-01"), None).unwrap();
+        assert_eq!(r, ("2026-12-01".to_string(), "2026-12-12".to_string()));
     }
 
     #[test]

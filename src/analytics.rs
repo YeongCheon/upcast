@@ -179,7 +179,7 @@ pub fn start_retention(points: &[Point]) -> Option<f64> {
         .map(|p| p.watch_ratio)
 }
 
-pub fn empty_note(points_empty: bool, _views: Option<i64>) -> Option<String> {
+pub fn empty_note(points_empty: bool) -> Option<String> {
     points_empty.then(|| {
         crate::lang::tr(
             "시청 지속 데이터가 아직 없습니다. 조회수가 적거나 집계 전일 수 있습니다(보통 1–2일)",
@@ -289,11 +289,16 @@ fn assemble(
     let row = rows.first();
     let (engaged_value, engaged_note) = match engaged {
         Ok(v) => (v, None),
-        Err(reason) => (None, Some(format!("engagedViews unavailable: {reason}"))),
+        Err(reason) => (
+            None,
+            Some(tr(
+                format!("engagedViews 를 가져오지 못했습니다: {reason}"),
+                format!("engagedViews unavailable: {reason}"),
+            )),
+        ),
     };
     let points = retention(&report_rows(retention_resp), duration);
-    let views = row.and_then(|r| r.get("views")).and_then(Value::as_i64);
-    let note = [empty_note(points.is_empty(), views), engaged_note]
+    let note = [empty_note(points.is_empty()), engaged_note]
         .into_iter()
         .flatten()
         .collect::<Vec<_>>()
@@ -538,9 +543,8 @@ mod tests {
 
     #[test]
     fn empty_note_cases() {
-        assert!(empty_note(true, Some(0)).is_some());
-        assert!(empty_note(true, None).is_some());
-        assert!(empty_note(false, Some(10)).is_none());
+        assert!(empty_note(true).is_some());
+        assert!(empty_note(false).is_none());
     }
 
     fn status(c: u16) -> reqwest::StatusCode {
@@ -731,6 +735,9 @@ mod tests {
             pt(1.0, None, 0.4),
         ];
         let d = drop_points(&pts, 3);
-        assert!(d.iter().all(|x| x.lost > 0.0));
+        // 0.5 → 0.49999 → 0.4 는 끊기지 않고 이어지므로 구간 하나(0~1, 손실 0.6)
+        assert_eq!(d.len(), 1, "{d:?}");
+        assert_eq!((d[0].from_ratio, d[0].to_ratio), (0.0, 1.0));
+        assert!((d[0].lost - 0.6).abs() < 1e-9, "{d:?}");
     }
 }

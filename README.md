@@ -102,7 +102,7 @@ upcast analytics VIDEO_ID --profile mychannel     # views, watch time, where vie
 upcast auth --profile mychannel --analytics
 ```
 
-- The permission is optional and per profile. Running `upcast auth` again **without** `--analytics` drops it. If you untick the box on Google's consent screen, sign-in still succeeds with a warning and `"analytics": false`; `whoami` and `profiles` show `"analytics": true|false`.
+- The permission is optional and per profile. Running `upcast auth` again **without** `--analytics` drops it locally only: the grant stays at Google until you revoke it in your Google Account permissions (https://myaccount.google.com/permissions). If you untick the box on Google's consent screen, sign-in still succeeds with a warning and `"analytics": false`; `whoami` and `profiles` show `"analytics": true|false`.
 - The default range is the video's publish date through today (Pacific time); change it with `--start` / `--end` (`YYYY-MM-DD`). Use `--expect-channel` to refuse a profile that is signed in to a different channel (exit code 5).
 - Data lags by 1-2 days, and a video with few views may come back with an empty retention curve (`retention` is `[]`). That means "no data yet", not zero; `retention_note` says why.
 - `retention` has one point per step of the video: `ratio` (position, 0-1), `second`, `watch_ratio` (share of viewers still watching, which can exceed 1 when viewers replay a section) and `relative` (how well the video retains viewers compared with all YouTube videos of similar length, from 0 to 1 where 0.5 is the median; may be null).

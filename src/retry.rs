@@ -16,8 +16,8 @@ pub fn backoff(retry: u32, why: &str) -> Result<u32> {
     let retry = retry + 1;
     if retry > MAX_RETRIES {
         return Err(CliError::api(tr(
-            format!("업로드 재시도 한도 초과 ({why})"),
-            format!("Upload retry limit exceeded ({why})"),
+            format!("재시도 한도 초과 ({why})"),
+            format!("Retry limit exceeded ({why})"),
         )));
     }
     let wait = f64::from(2u32.pow(retry.min(6))) + rand::random::<f64>();
