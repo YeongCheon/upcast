@@ -1,6 +1,4 @@
 //! YouTube Analytics 응답을 사람이 읽기 좋은 모양으로 가공하는 순수 함수들(HTTP 없음).
-// TODO(Task 6): remove
-#![allow(dead_code)]
 
 use crate::error::{CliError, Result};
 use crate::lang::tr;

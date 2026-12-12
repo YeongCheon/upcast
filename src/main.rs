@@ -21,6 +21,7 @@ mod tiktok;
 mod youtube;
 
 use body::Meta;
+use chrono::{DateTime, Duration as ChronoDuration, NaiveDate, Utc};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use error::{CliError, Result};
 use platform::Platform;
@@ -159,6 +160,22 @@ enum Cmd {
         video_id: String,
         /// Comment text
         text: String,
+    },
+    /// Show views, watch time and audience retention (where viewers drop off) for one of your videos; needs upcast auth --analytics
+    Analytics {
+        #[command(flatten)]
+        p: Profile,
+        /// YouTube video ID
+        video_id: String,
+        /// Abort unless the signed-in channel has this ID
+        #[arg(long)]
+        expect_channel: Option<String>,
+        /// First day of the report, YYYY-MM-DD (default: the video's publish date)
+        #[arg(long)]
+        start: Option<String>,
+        /// Last day of the report, YYYY-MM-DD (default: today, Pacific time)
+        #[arg(long)]
+        end: Option<String>,
     },
 }
 
@@ -348,6 +365,127 @@ fn videos(profile: &str, limit: usize, expect: Option<&str>) -> Result<Value> {
 fn with_profile(profile: &str, mut m: Map<String, Value>) -> Value {
     m.insert("profile".into(), json!(profile));
     Value::Object(m)
+}
+
+/// 토큰에 분석 권한이 없으면 안내와 함께 exit 3. 네트워크를 쓰기 전에 확인한다.
+pub fn require_analytics(token: &oauth::Token, profile: &str) -> Result<()> {
+    if token.has_analytics() {
+        return Ok(());
+    }
+    Err(CliError::auth(lang::tr(
+        format!(
+            "이 프로필에는 분석 권한이 없습니다. 실행: upcast auth --profile {profile} --analytics"
+        ),
+        format!(
+            "This profile has no analytics access. Run: upcast auth --profile {profile} --analytics"
+        ),
+    )))
+}
+
+/// YouTube Analytics 는 태평양 시간 날짜를 쓰므로 "오늘"은 UTC 에서 8시간을 뺀 날짜로 잡는다.
+fn analytics_today(now: DateTime<Utc>) -> NaiveDate {
+    (now - ChronoDuration::hours(8)).date_naive()
+}
+
+/// 기본 기간: 게시일(RFC 3339 의 날짜 부분) ~ `today`. 게시일이 오늘보다 뒤(예약 영상)면 시작을 오늘로 맞춘다.
+fn default_range(published_at: &str, today: NaiveDate) -> Result<(String, String)> {
+    let published = published_at
+        .get(..10)
+        .and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
+        .ok_or_else(|| {
+            CliError::api(lang::tr(
+                format!("영상 게시일을 읽지 못했습니다: {published_at}"),
+                format!("Could not read the video's publish date: {published_at}"),
+            ))
+        })?;
+    Ok((
+        published.min(today).format("%Y-%m-%d").to_string(),
+        today.format("%Y-%m-%d").to_string(),
+    ))
+}
+
+fn parse_day(flag: &str, s: &str) -> Result<NaiveDate> {
+    NaiveDate::parse_from_str(s, "%Y-%m-%d").map_err(|_| {
+        CliError::usage(lang::tr(
+            format!("{flag} 는 YYYY-MM-DD 형식이어야 합니다 (받은 값: {s})"),
+            format!("{flag} must be in YYYY-MM-DD format (got {s})"),
+        ))
+    })
+}
+
+/// `--start`/`--end` 를 검사하고, 빠진 쪽은 기본 기간으로 채운다. 형식이 틀리거나 start > end 면 exit 2.
+fn resolve_range(
+    published_at: &str,
+    today: NaiveDate,
+    start: Option<&str>,
+    end: Option<&str>,
+) -> Result<(String, String)> {
+    let start = start.map(|s| parse_day("--start", s)).transpose()?;
+    let end = end.map(|s| parse_day("--end", s)).transpose()?;
+    let (default_start, default_end) = default_range(published_at, today)?;
+    let fmt = |d: NaiveDate| d.format("%Y-%m-%d").to_string();
+    let start = start.map_or(default_start, fmt);
+    let end = end.map_or(default_end, fmt);
+    // YYYY-MM-DD 는 문자열 순서가 날짜 순서와 같다
+    if start > end {
+        return Err(CliError::usage(lang::tr(
+            format!("시작일({start})이 종료일({end})보다 늦습니다"),
+            format!("The start date ({start}) is after the end date ({end})"),
+        )));
+    }
+    Ok((start, end))
+}
+
+/// 길이(초). 0 은 라이브·예정 영상이 보고하는 값이라 모르는 것으로 본다.
+fn report_duration(iso: &str) -> Option<u64> {
+    body::iso_duration_seconds(iso).filter(|&s| s > 0)
+}
+
+fn analytics_report(
+    profile: &str,
+    video_id: &str,
+    expect: Option<&str>,
+    start: Option<&str>,
+    end: Option<&str>,
+) -> Result<Value> {
+    // 네트워크 전에 확인: 토큰·분석 권한·날짜 형식
+    let token = oauth::load_youtube_token(profile)?;
+    require_analytics(&token, profile)?;
+    start.map(|s| parse_day("--start", s)).transpose()?;
+    end.map(|s| parse_day("--end", s)).transpose()?;
+
+    let http = http()?;
+    let access = oauth::access_token(&http, profile)?;
+    let yt = YouTube::new(http.clone(), access.clone());
+    let ch = yt.check_channel(expect)?;
+    let video = yt.video(video_id, "snippet,contentDetails")?;
+    if video["snippet"]["channelId"] != ch["channel_id"] {
+        return Err(CliError::api(lang::tr(
+            "이 영상은 로그인한 채널의 영상이 아닙니다",
+            "This video is not on the signed-in channel",
+        )));
+    }
+    let duration = video["contentDetails"]["duration"]
+        .as_str()
+        .and_then(report_duration);
+    let (start, end) = resolve_range(
+        video["snippet"]["publishedAt"].as_str().unwrap_or(""),
+        analytics_today(Utc::now()),
+        start,
+        end,
+    )?;
+    let report = analytics::Analytics::new(http, access, profile.to_string())
+        .video_report(video_id, &start, &end, duration)?;
+
+    let mut out = Map::new();
+    out.insert("profile".into(), json!(profile));
+    out.insert("video_id".into(), json!(video_id));
+    out.insert("title".into(), video["snippet"]["title"].clone());
+    out.insert("duration_seconds".into(), json!(duration));
+    if let Value::Object(m) = report {
+        out.extend(m);
+    }
+    Ok(Value::Object(out))
 }
 
 fn upload(a: &UploadArgs) -> Result<Value> {
@@ -636,6 +774,19 @@ fn run_single(cmd: Cmd) -> Result<Value> {
             ch.insert("comment_id".into(), json!(id));
             Ok(Value::Object(ch))
         }
+        Cmd::Analytics {
+            p,
+            video_id,
+            expect_channel,
+            start,
+            end,
+        } => analytics_report(
+            &p.profile,
+            &video_id,
+            expect_channel.as_deref(),
+            start.as_deref(),
+            end.as_deref(),
+        ),
     }
 }
 
@@ -758,5 +909,121 @@ mod tests {
         };
         assert_eq!(limit, 50);
         assert!(expect_channel.is_none());
+    }
+
+    fn token_with(scopes: &[&str]) -> oauth::Token {
+        oauth::Token {
+            token: None,
+            refresh_token: None,
+            expiry: None,
+            scopes: scopes.iter().map(|s| (*s).to_string()).collect(),
+            token_uri: None,
+            account_id: None,
+            account_name: None,
+        }
+    }
+
+    #[test]
+    fn require_analytics_checks_scope() {
+        let base = token_with(&["a", "b"]);
+        let e = require_analytics(&base, "m").unwrap_err();
+        assert_eq!(e.code, error::EXIT_AUTH);
+        assert!(e.msg.contains("--analytics"), "{}", e.msg);
+        let full = token_with(&["a", "b", oauth::ANALYTICS_SCOPE]);
+        assert!(require_analytics(&full, "m").is_ok());
+    }
+
+    fn day(s: &str) -> chrono::NaiveDate {
+        s.parse().unwrap()
+    }
+
+    #[test]
+    fn default_range_is_publish_date_to_today() {
+        let r = default_range("2026-12-01T12:00:00Z", day("2026-12-12")).unwrap();
+        assert_eq!(r, ("2026-12-01".to_string(), "2026-12-12".to_string()));
+        // 예약 영상처럼 게시일이 오늘보다 뒤면 시작을 오늘로 맞춘다
+        let r = default_range("2027-01-01T00:00:00Z", day("2026-12-12")).unwrap();
+        assert_eq!(r.0, "2026-12-12");
+        let e = default_range("garbage", day("2026-12-12")).unwrap_err();
+        assert_eq!(e.code, error::EXIT_API);
+    }
+
+    #[test]
+    fn resolve_range_validates_dates() {
+        let today = day("2026-12-12");
+        let pub_at = "2026-12-01T12:00:00Z";
+        let r = resolve_range(pub_at, today, Some("2026-12-05"), None).unwrap();
+        assert_eq!(r, ("2026-12-05".to_string(), "2026-12-12".to_string()));
+        let r = resolve_range(pub_at, today, None, Some("2026-12-08")).unwrap();
+        assert_eq!(r, ("2026-12-01".to_string(), "2026-12-08".to_string()));
+        let r = resolve_range(pub_at, today, Some("2026-12-03"), Some("2026-12-03")).unwrap();
+        assert_eq!(r.0, r.1);
+
+        for bad in ["2026/12/01", "20261201", "2026-13-01", "abc", ""] {
+            let e = resolve_range(pub_at, today, Some(bad), None).unwrap_err();
+            assert_eq!(e.code, error::EXIT_USAGE, "{bad}");
+            assert!(e.msg.contains("--start"), "{}", e.msg);
+            let e = resolve_range(pub_at, today, None, Some(bad)).unwrap_err();
+            assert_eq!(e.code, error::EXIT_USAGE, "{bad}");
+            assert!(e.msg.contains("--end"), "{}", e.msg);
+        }
+        let e = resolve_range(pub_at, today, Some("2026-12-10"), Some("2026-12-09")).unwrap_err();
+        assert_eq!(e.code, error::EXIT_USAGE);
+        // 기본 끝(오늘)보다 늦은 --start 도 start > end
+        let e = resolve_range(pub_at, today, Some("2026-12-20"), None).unwrap_err();
+        assert_eq!(e.code, error::EXIT_USAGE);
+    }
+
+    #[test]
+    fn analytics_today_is_pacific_date() {
+        let t = |s: &str| chrono::DateTime::parse_from_rfc3339(s).unwrap().to_utc();
+        assert_eq!(
+            analytics_today(t("2026-12-12T07:59:00Z")),
+            day("2026-12-11")
+        );
+        assert_eq!(
+            analytics_today(t("2026-12-12T08:00:00Z")),
+            day("2026-12-12")
+        );
+    }
+
+    #[test]
+    fn report_duration_treats_zero_as_unknown() {
+        assert_eq!(report_duration("PT1M5S"), Some(65));
+        assert_eq!(report_duration("P0D"), None);
+        assert_eq!(report_duration("nonsense"), None);
+    }
+
+    #[test]
+    fn analytics_args_parse() {
+        let cli = Cli::try_parse_from(["upcast", "analytics", "abc", "--profile", "m"]).unwrap();
+        let Cmd::Analytics {
+            video_id,
+            start,
+            end,
+            expect_channel,
+            ..
+        } = cli.cmd
+        else {
+            panic!("Analytics 여야 함")
+        };
+        assert_eq!(video_id, "abc");
+        assert!(start.is_none() && end.is_none() && expect_channel.is_none());
+        assert!(
+            Cli::try_parse_from([
+                "upcast",
+                "analytics",
+                "abc",
+                "--profile",
+                "m",
+                "--start",
+                "2026-12-01",
+                "--end",
+                "2026-12-02",
+                "--expect-channel",
+                "UCx",
+            ])
+            .is_ok()
+        );
     }
 }

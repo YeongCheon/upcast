@@ -232,7 +232,7 @@ impl YouTube {
         Ok(entries_in_order(&ids, &items))
     }
 
-    fn video(&self, id: &str, part: &str) -> Result<Value> {
+    pub(crate) fn video(&self, id: &str, part: &str) -> Result<Value> {
         let v = self.get("videos", &[("part", part), ("id", id)])?;
         v["items"].get(0).cloned().ok_or_else(|| {
             CliError::api(tr(
