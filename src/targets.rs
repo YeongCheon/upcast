@@ -15,7 +15,6 @@ use std::io::{BufRead, Write};
 use std::path::Path;
 use std::time::Duration;
 
-const TIKTOK_CAPTION_MAX: usize = 2200;
 const TIKTOK_STATUS_WAIT: Duration = Duration::from_secs(300);
 
 /// 영상을 올리고 (원하면) 썸네일을 넣는다. `upload` 와 `publish` 가 같이 쓴다.
@@ -144,16 +143,10 @@ fn tiktok_cover_ms(job: &Job) -> Result<Option<u64>> {
 }
 
 fn check_tiktok_caption(job: &Job) -> Result<()> {
-    let n = job.caption.chars().count();
-    if n > TIKTOK_CAPTION_MAX {
-        return Err(CliError::usage(tr(
-            format!("틱톡 캡션은 {TIKTOK_CAPTION_MAX}자 이하여야 합니다 (현재 {n}자)"),
-            format!(
-                "The TikTok caption must be at most {TIKTOK_CAPTION_MAX} characters (currently {n})"
-            ),
-        )));
+    match confirm::caption_too_long(Lang::detect(), &job.caption) {
+        Some(msg) => Err(CliError::usage(msg)),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 /// `--dry-run`: 네트워크·질문 없이 각 대상에 보낼 요청 내용만 만든다.

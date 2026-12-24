@@ -1,4 +1,4 @@
-//! 틱톡 게시 직전의 대화형 확인. 계정 표시, 영상 미리보기, 공개 범위 선택(기본값 없음), 상호작용·광고 콘텐츠 설정,
+//! 틱톡 게시 직전의 대화형 확인. 계정 표시, 캡션 확인·수정, 영상 미리보기, 공개 범위 선택(기본값 없음), 상호작용·광고 콘텐츠 설정,
 //! 음악 사용 동의 안내, 처리 시간 안내, 명시적 확인을 거친다 (TikTok Content Sharing Guidelines).
 //! 기본은 영어이고 `UPCAST_LANG=ko` 면 한국어로 보여 준다(틱톡 심사자가 읽을 수 있게).
 use crate::lang::Lang;
@@ -19,6 +19,9 @@ pub struct Preset {
     /// 예: "clip.mp4 (42s)"
     pub video_label: String,
 }
+
+/// 틱톡 캡션 최대 글자 수.
+pub const CAPTION_MAX: usize = 2200;
 
 pub enum Answer {
     Post(PostSettings),
@@ -156,6 +159,64 @@ fn ask_interaction(
     ask_yes_no(lang, input, out, &prompt)
 }
 
+/// 캡션 길이가 틱톡 한도를 넘으면 안내 문구를 돌려준다.
+pub fn caption_too_long(lang: Lang, caption: &str) -> Option<String> {
+    let n = caption.chars().count();
+    (n > CAPTION_MAX).then(|| match lang {
+        Lang::Ko => format!("틱톡 캡션은 {CAPTION_MAX}자 이하여야 합니다 (현재 {n}자)"),
+        Lang::En => {
+            format!("The TikTok caption must be at most {CAPTION_MAX} characters (currently {n})")
+        }
+    })
+}
+
+/// 캡션 전체를 보여 주고, 사용자가 원하면 고친다. 더 고치지 않겠다고 답할 때까지 되풀이한다. EOF 면 None.
+/// 고치지 않으면 원래 캡션(줄바꿈 포함)을 그대로 돌려준다.
+fn ask_caption(
+    lang: Lang,
+    input: &mut dyn BufRead,
+    out: &mut dyn Write,
+    original: &str,
+) -> std::io::Result<Option<String>> {
+    let mut caption = original.to_string();
+    loop {
+        writeln!(
+            out,
+            "{} {}",
+            lang.pick("캡션:", "Caption:"),
+            sanitize(&caption)
+        )?;
+        let question = lang.pick(
+            "틱톡에 올릴 캡션을 고칠까요? [y/n] ",
+            "Edit the caption for TikTok? [y/n] ",
+        );
+        match ask_yes_no(lang, input, out, question)? {
+            None => return Ok(None),
+            Some(false) => return Ok(Some(caption)),
+            Some(true) => {}
+        }
+        write!(
+            out,
+            "{}",
+            lang.pick(
+                "새 캡션(한 줄, 비우면 그대로): ",
+                "New caption (one line, empty keeps the current one): ",
+            )
+        )?;
+        out.flush()?;
+        let Some(line) = read_line(input)? else {
+            return Ok(None);
+        };
+        // 방향키 같은 제어 문자가 캡션에 섞이지 않게 한다.
+        let new = sanitize(&line).trim().to_string();
+        if let Some(msg) = caption_too_long(lang, &new) {
+            writeln!(out, "{msg}")?;
+        } else if !new.is_empty() {
+            caption = new;
+        }
+    }
+}
+
 /// 게시 전 확인. `preview` 는 사용자가 미리보기를 원할 때 영상을 기본 플레이어로 연다.
 pub fn ask(
     info: &CreatorInfo,
@@ -165,7 +226,7 @@ pub fn ask(
     input: &mut dyn BufRead,
     out: &mut dyn Write,
 ) -> std::io::Result<Answer> {
-    // 1. 계정·영상·캡션 (미리보기만 정리하고, 게시할 캡션은 그대로)
+    // 1. 계정·영상·캡션 (화면에만 정리해 보여 주고, 고치지 않은 캡션은 그대로 게시)
     writeln!(
         out,
         "{} {} (@{})",
@@ -174,8 +235,9 @@ pub fn ask(
         sanitize(&info.username)
     )?;
     writeln!(out, "{} {}", lang.pick("영상:", "Video:"), p.video_label)?;
-    let caption: String = sanitize(&p.caption).chars().take(100).collect();
-    writeln!(out, "{} {caption}", lang.pick("캡션:", "Caption:"))?;
+    let Some(caption) = ask_caption(lang, input, out, &p.caption)? else {
+        return Ok(Answer::Declined);
+    };
     let Some(want) = ask_yes_no(
         lang,
         input,
@@ -340,7 +402,7 @@ pub fn ask(
         brand_content,
         aigc: p.aigc,
         cover_ms: p.cover_ms,
-        caption: p.caption.clone(),
+        caption,
     }))
 }
 
@@ -371,9 +433,9 @@ mod tests {
         }
     }
 
-    /// 미리보기 질문에 n 으로 답한 뒤 `input` 을 이어서 넣는다 (한국어).
+    /// 캡션 수정·미리보기 질문에 n 으로 답한 뒤 `input` 을 이어서 넣는다 (한국어).
     fn run(info: &CreatorInfo, p: &Preset, input: &str) -> (Answer, String) {
-        let (ans, out, _) = run_raw(info, p, Lang::Ko, &format!("n\n{input}"));
+        let (ans, out, _) = run_raw(info, p, Lang::Ko, &format!("n\nn\n{input}"));
         (ans, out)
     }
 
@@ -596,17 +658,72 @@ mod tests {
     }
 
     #[test]
-    fn caption_preview_is_first_100_chars_not_bytes() {
+    fn caption_is_shown_in_full() {
         let i = info(&["SELF_ONLY"]);
         let mut p = preset(None);
-        p.caption = "가".repeat(150);
+        p.caption = "가".repeat(2200);
         let (ans, out) = run(&i, &p, "1\ny\ny\ny\n1\ny\n");
-        assert!(out.contains(&format!("캡션: {}\n", "가".repeat(100))));
-        assert!(!out.contains(&"가".repeat(101)));
+        assert!(out.contains(&format!("캡션: {}\n", "가".repeat(2200))));
         let Answer::Post(s) = ans else {
             panic!("Post 여야 함")
         };
-        assert_eq!(s.caption.chars().count(), 150);
+        assert_eq!(s.caption, p.caption);
+    }
+
+    #[test]
+    fn edited_caption_is_shown_again_and_posted() {
+        let i = info(&["SELF_ONLY"]);
+        // 두 번 고치고(두 번째 값이 최종) 미리보기 n
+        let (ans, out, _) = run_raw(
+            &i,
+            &preset(None),
+            Lang::Ko,
+            "y\n 첫 수정 \ny\n새 캡션 #태그\x1b[D\nn\nn\n1\ny\ny\ny\n1\ny\n",
+        );
+        assert!(out.contains("캡션: 안녕\n"), "{out}");
+        assert!(out.contains("캡션: 첫 수정\n"), "{out}");
+        assert!(!out.contains('\x1b'), "{out:?}");
+        let Answer::Post(s) = ans else {
+            panic!("Post 여야 함")
+        };
+        assert_eq!(s.caption, "새 캡션 #태그[D");
+    }
+
+    #[test]
+    fn empty_edit_keeps_caption() {
+        let i = info(&["SELF_ONLY"]);
+        let (ans, _, _) = run_raw(&i, &preset(None), Lang::Ko, "y\n\nn\nn\n1\ny\ny\ny\n1\ny\n");
+        let Answer::Post(s) = ans else {
+            panic!("Post 여야 함")
+        };
+        assert_eq!(s.caption, "안녕");
+    }
+
+    #[test]
+    fn too_long_edit_is_rejected_and_keeps_caption() {
+        let i = info(&["SELF_ONLY"]);
+        let long = "가".repeat(CAPTION_MAX + 1);
+        let (ans, out, _) = run_raw(
+            &i,
+            &preset(None),
+            Lang::En,
+            &format!("y\n{long}\nn\nn\n1\ny\ny\ny\n1\ny\n"),
+        );
+        assert!(
+            out.contains("at most 2200 characters (currently 2201)"),
+            "{out}"
+        );
+        let Answer::Post(s) = ans else {
+            panic!("Post 여야 함")
+        };
+        assert_eq!(s.caption, "안녕");
+    }
+
+    #[test]
+    fn eof_while_editing_caption_declines() {
+        let i = info(&["SELF_ONLY"]);
+        let (ans, _, _) = run_raw(&i, &preset(None), Lang::Ko, "y\n");
+        assert!(matches!(ans, Answer::Declined));
     }
 
     #[test]
@@ -634,11 +751,11 @@ mod tests {
     #[test]
     fn preview_yes_opens_player_once() {
         let i = info(&["SELF_ONLY"]);
-        let (ans, out, opened) = run_raw(&i, &preset(None), Lang::Ko, "y\n1\ny\ny\ny\n1\ny\n");
+        let (ans, out, opened) = run_raw(&i, &preset(None), Lang::Ko, "n\ny\n1\ny\ny\ny\n1\ny\n");
         assert!(matches!(ans, Answer::Post(_)));
         assert_eq!(opened, 1);
         assert!(out.contains("영상을 미리 볼까요?"), "{out}");
-        let (_, _, opened) = run_raw(&i, &preset(None), Lang::Ko, "n\n1\ny\ny\ny\n1\ny\n");
+        let (_, _, opened) = run_raw(&i, &preset(None), Lang::Ko, "n\nn\n1\ny\ny\ny\n1\ny\n");
         assert_eq!(opened, 0);
     }
 
@@ -672,7 +789,7 @@ mod tests {
             &i,
             &preset(Some("SELF_ONLY")),
             Lang::En,
-            "n\n1\ny\nn\ny\n3\n2\ny\n",
+            "n\nn\n1\ny\nn\ny\n3\n2\ny\n",
         );
         let Answer::Post(s) = ans else {
             panic!("Post 여야 함")
@@ -682,6 +799,7 @@ mod tests {
         assert!(s.brand_organic && !s.brand_content);
         for want in [
             "TikTok account: 닉네임 (@user)",
+            "Edit the caption for TikTok? [y/n]",
             "Preview the video?",
             "Who can view this video:",
             "1) Only me (SELF_ONLY)",
